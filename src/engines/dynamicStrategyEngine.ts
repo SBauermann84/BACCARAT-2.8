@@ -1,4 +1,4 @@
-import { Strategy, GameType, GameResult, ManagementConfig } from '../types';
+import { Strategy, GameType, GameResult, ManagementConfig, AdaptiveSensitivity } from '../types';
 import { ROULETTE_RACE_SEQUENCE } from '../constants';
 import { runBacktest } from './backtestEngine';
 
@@ -11,6 +11,165 @@ export interface AdaptiveLog {
   description: string;
   oldWinRate: number;
   newWinRate: number;
+}
+
+export interface AdaptiveSensitivityProfile {
+  requestedMode: AdaptiveSensitivity;
+  resolvedMode: 'low' | 'medium' | 'high';
+  pbMinWinRate: number;
+  pbMinRoi: number;
+  tieMinWinRate: number;
+  tieMinRoi: number;
+  minSamplesShort: number;
+  minSamplesLong: number;
+  minTieHits: number;
+  maxPlayer: number;
+  maxBanker: number;
+  maxTie: number;
+  summaryLabel: string;
+}
+
+export function resolveAdaptiveSensitivityProfile(
+  sensitivity: AdaptiveSensitivity | undefined,
+  historyLength: number,
+  sniperModeEnabled: boolean,
+  minWinRateOverride?: number
+): AdaptiveSensitivityProfile {
+  const mode: AdaptiveSensitivity =
+    sensitivity === 'low' || sensitivity === 'medium' || sensitivity === 'high' || sensitivity === 'auto'
+      ? sensitivity
+      : 'auto';
+
+  if (mode === 'low') {
+    const strictWr = minWinRateOverride !== undefined
+      ? Math.max(72, Math.min(85, minWinRateOverride))
+      : 72;
+    return {
+      requestedMode: 'low',
+      resolvedMode: 'low',
+      pbMinWinRate: strictWr,
+      pbMinRoi: 15,
+      tieMinWinRate: 34,
+      tieMinRoi: 50,
+      minSamplesShort: 4,
+      minSamplesLong: 3,
+      minTieHits: 2,
+      maxPlayer: 3,
+      maxBanker: 3,
+      maxTie: 2,
+      summaryLabel: `Baixa (Conservadora · ≥${strictWr}% WR · ROI ≥ +15%)`
+    };
+  }
+
+  if (mode === 'medium') {
+    const medWr = sniperModeEnabled ? 66 : 62;
+    return {
+      requestedMode: 'medium',
+      resolvedMode: 'medium',
+      pbMinWinRate: medWr,
+      pbMinRoi: 6,
+      tieMinWinRate: 26,
+      tieMinRoi: 20,
+      minSamplesShort: 3,
+      minSamplesLong: 2,
+      minTieHits: 2,
+      maxPlayer: 6,
+      maxBanker: 6,
+      maxTie: 4,
+      summaryLabel: `Média (Equilibrada · ≥${medWr}% WR · ROI ≥ +6%)`
+    };
+  }
+
+  if (mode === 'high') {
+    return {
+      requestedMode: 'high',
+      resolvedMode: 'high',
+      pbMinWinRate: 55,
+      pbMinRoi: 1,
+      tieMinWinRate: 20,
+      tieMinRoi: 5,
+      minSamplesShort: 2,
+      minSamplesLong: 2,
+      minTieHits: 2,
+      maxPlayer: 12,
+      maxBanker: 12,
+      maxTie: 6,
+      summaryLabel: 'Alta (Agressiva · ≥55% WR · ROI > +1%)'
+    };
+  }
+
+  // Modo 'auto': calibra dinamicamente visando o máximo de estratégias com assertividade + lucro positivo
+  // Compatibilidade legada: se caller não passou sensitivity explícita e pediu filtro estrito >= 75%, respeita o corte
+  if (sensitivity === undefined && minWinRateOverride !== undefined && minWinRateOverride >= 75) {
+    const legacyWr = Math.min(78, minWinRateOverride);
+    return {
+      requestedMode: 'auto',
+      resolvedMode: 'low',
+      pbMinWinRate: legacyWr,
+      pbMinRoi: 5,
+      tieMinWinRate: 30,
+      tieMinRoi: 20,
+      minSamplesShort: 3,
+      minSamplesLong: 2,
+      minTieHits: 2,
+      maxPlayer: 6,
+      maxBanker: 6,
+      maxTie: 4,
+      summaryLabel: `Auto (Corte Estrito ≥${legacyWr}% WR · ROI ≥ +5%)`
+    };
+  }
+
+  if (historyLength >= 80) {
+    return {
+      requestedMode: 'auto',
+      resolvedMode: 'high',
+      pbMinWinRate: 57,
+      pbMinRoi: 5,
+      tieMinWinRate: 22,
+      tieMinRoi: 20,
+      minSamplesShort: 3,
+      minSamplesLong: 2,
+      minTieHits: 2,
+      maxPlayer: 12,
+      maxBanker: 12,
+      maxTie: 6,
+      summaryLabel: 'Auto (Sapatilha Densa · Alta Expansão Lucrativa · ≥57% WR · ROI ≥ +5%)'
+    };
+  }
+
+  if (historyLength >= 24) {
+    return {
+      requestedMode: 'auto',
+      resolvedMode: 'medium',
+      pbMinWinRate: 58,
+      pbMinRoi: 4,
+      tieMinWinRate: 22,
+      tieMinRoi: 15,
+      minSamplesShort: 2,
+      minSamplesLong: 2,
+      minTieHits: 2,
+      maxPlayer: 10,
+      maxBanker: 10,
+      maxTie: 5,
+      summaryLabel: 'Auto (Assertividade + Lucro · ≥58% WR · ROI ≥ +4%)'
+    };
+  }
+
+  return {
+    requestedMode: 'auto',
+    resolvedMode: 'high',
+    pbMinWinRate: 60,
+    pbMinRoi: 4,
+    tieMinWinRate: 24,
+    tieMinRoi: 15,
+    minSamplesShort: 2,
+    minSamplesLong: 2,
+    minTieHits: 2,
+    maxPlayer: 8,
+    maxBanker: 8,
+    maxTie: 4,
+    summaryLabel: 'Auto (Descoberta Inicial Rápida · ≥60% WR · ROI ≥ +4%)'
+  };
 }
 
 // Explanations for each type of strategy to answer user's first query perfectly
@@ -242,22 +401,36 @@ export const dynamicStrategyEngine = {
     history: GameResult[],
     currentStrategies: Strategy[],
     gameType: GameType,
-    managementConfig: ManagementConfig
+    managementConfig: ManagementConfig,
+    minWinRateOverride?: number,
+    adaptiveSensitivity?: AdaptiveSensitivity
   ): {
     newStrategies: Strategy[];
     logs: AdaptiveLog[];
+    appliedSensitivityProfile?: AdaptiveSensitivityProfile;
   } {
     const relevantHistory = history.filter(h => h.gameType === gameType);
-    if (relevantHistory.length < 15) {
-      return { newStrategies: [], logs: [] };
+    const minHistReq = gameType === GameType.BACCARAT ? 6 : 15;
+    const effectiveSensitivity = adaptiveSensitivity ?? managementConfig?.adaptiveSensitivity;
+    const sniperModeEnabled = managementConfig?.sniperModeEnabled === true;
+    const sensitivityProfile = resolveAdaptiveSensitivityProfile(
+      effectiveSensitivity,
+      relevantHistory.length,
+      sniperModeEnabled,
+      minWinRateOverride
+    );
+
+    if (relevantHistory.length < minHistReq) {
+      return { newStrategies: [], logs: [], appliedSensitivityProfile: sensitivityProfile };
     }
 
     const logs: AdaptiveLog[] = [];
     const generatedStrategies: Strategy[] = [];
 
     const isRoulette = gameType === GameType.ROULETTE;
-    const sniperModeEnabled = managementConfig?.sniperModeEnabled === true;
-    const minThreshold = sniperModeEnabled ? 78 : 60;
+    const minThreshold = minWinRateOverride !== undefined
+      ? Math.max(50, Math.min(78, minWinRateOverride))
+      : (sniperModeEnabled ? 78 : 60);
     const sniperSuffix = sniperModeEnabled ? ' 🎯 [Sniper]' : '';
 
     if (isRoulette) {
@@ -790,103 +963,348 @@ export const dynamicStrategyEngine = {
       }
 
     } else {
-      // --- BACCARAT ADAPTIVE STRATEGIES (SOMENTE QUENTES + ASSERTIVIDADE > 60%) ---
-      const baccResults = relevantHistory.map(h => String(h.result));
+      // --- BACCARAT ADAPTIVE STRATEGIES: DETECÇÃO CONTÍNUA DE PADRÕES EMERGENTES (2 A 6 RODADAS) ---
+      // Gera e recalibra estratégias exclusivas para entradas em PLAYER, BANKER e TIE (Tier)
+      const normalizeBacc = (res: any): 'P' | 'B' | 'T' => {
+        const s = String(res ?? '').toUpperCase().trim();
+        if (s === 'B' || s === 'BANKER' || s === 'BANCA' || s === 'BANQUEIRO' || s === 'RED' || s === 'VERMELHO') return 'B';
+        if (s === 'T' || s === 'TIE' || s === 'EMPATE' || s === 'E' || s === 'TIER' || s === 'GREEN' || s === 'VERDE') return 'T';
+        return 'P';
+      };
 
-      let pCount = 0;
-      let bCount = 0;
-      baccResults.slice(0, 15).forEach(res => {
-        if (res === 'PLAYER' || res === 'P') pCount++;
-        if (res === 'BANKER' || res === 'B') bCount++;
-      });
+      const windowHistory = relevantHistory.slice(0, 300);
+      const firstTs = windowHistory[0]?.timestamp || 0;
+      const lastTs = windowHistory[windowHistory.length - 1]?.timestamp || 0;
+      const orderedChrono = firstTs > 0 && lastTs > 0 && firstTs < lastTs
+        ? [...windowHistory]
+        : [...windowHistory].reverse();
 
-      let swapCount = 0;
-      for (let i = 0; i < 14; i++) {
-        if (baccResults[i] !== baccResults[i+1]) swapCount++;
+      const outcomesChrono = orderedChrono.map(h => normalizeBacc(h.result));
+      const totalLen = outcomesChrono.length;
+      const recentCutoffIdx = Math.max(0, totalLen - 40);
+
+      interface SequenceStat {
+        seq: ('P' | 'B' | 'T')[];
+        seqKey: string;
+        length: number;
+        nextP: number;
+        nextB: number;
+        nextT: number;
+        recentHits: number;
+        lastSeenIdx: number;
+        isTriggeredNow: boolean;
       }
 
-      let hotPatternName = '';
-      let recommendedPattern: 'PLAYER' | 'BANKER' | 'TIE' = 'BANKER';
-      let descriptionStr = '';
+      const seqMap = new Map<string, SequenceStat>();
 
-      if (swapCount >= 10) {
-        hotPatternName = 'IA Adaptativa: Alternância Quente (Zig-Zag)';
-        recommendedPattern = (baccResults[0] === 'P' || baccResults[0] === 'PLAYER') ? 'BANKER' : 'PLAYER';
-        descriptionStr = `Identificada alta sequência de alternância recente (${swapCount} cortes em 15 sapatilhas). Seguindo a tendência quente de troca de mãos.`;
-      } else if (pCount > bCount) {
-        hotPatternName = 'IA Adaptativa: Tendência Quente de Player (Dragon)';
-        recommendedPattern = 'PLAYER';
-        descriptionStr = `Dominância quente de Player (${pCount} vitórias em 15). Ativando entrada para seguir o fluxo dominante de Player.`;
-      } else {
-        hotPatternName = 'IA Adaptativa: Tendência Quente de Banker (Dragon)';
-        recommendedPattern = 'BANKER';
-        descriptionStr = `Dominância quente de Banker (${bCount} vitórias em 15). Ativando entrada para seguir o fluxo dominante de Banker.`;
+      for (let len = 2; len <= 6; len++) {
+        if (totalLen <= len) continue;
+        const currentTailKey = outcomesChrono.slice(-len).join('-');
+
+        for (let i = len; i < totalLen; i++) {
+          const sliceSeq = outcomesChrono.slice(i - len, i);
+          const seqKey = sliceSeq.join('-');
+          let stat = seqMap.get(seqKey);
+          if (!stat) {
+            stat = {
+              seq: sliceSeq,
+              seqKey,
+              length: len,
+              nextP: 0,
+              nextB: 0,
+              nextT: 0,
+              recentHits: 0,
+              lastSeenIdx: -1,
+              isTriggeredNow: seqKey === currentTailKey
+            };
+            seqMap.set(seqKey, stat);
+          }
+
+          const nextVal = outcomesChrono[i];
+          if (nextVal === 'P') stat.nextP++;
+          else if (nextVal === 'B') stat.nextB++;
+          else stat.nextT++;
+
+          if (i >= recentCutoffIdx) {
+            stat.recentHits++;
+          }
+          if (i > stat.lastSeenIdx) {
+            stat.lastSeenIdx = i;
+          }
+        }
       }
 
-      const baccStrategyId = 'adaptive-baccarat-pattern';
-      const existingBaccStrategy = currentStrategies.find(s => s.id === baccStrategyId);
+      type TargetKey = 'PLAYER' | 'BANKER' | 'TIE';
+      interface CandidatePattern {
+        id: string;
+        target: TargetKey;
+        seq: ('P' | 'B' | 'T')[];
+        seqKey: string;
+        length: number;
+        winRate: number;
+        wins: number;
+        losses: number;
+        totalEntries: number;
+        roi: number;
+        recentHits: number;
+        lastSeenIdx: number;
+        isTriggeredNow: boolean;
+        score: number;
+      }
 
-      const baccBets = [{
-        type: 'even_chance',
-        target: recommendedPattern.toLowerCase(),
-        amount: managementConfig.initialBet || 10
-      }];
+      const playerCandidates: CandidatePattern[] = [];
+      const bankerCandidates: CandidatePattern[] = [];
+      const tieCandidates: CandidatePattern[] = [];
 
-      let winStreak = 0;
-      const testRounds = baccResults.slice(0, 12);
-      testRounds.forEach(r => {
-        const char = r.charAt(0).toUpperCase();
-        if (recommendedPattern.startsWith(char)) winStreak++;
+      const pbMinWinRate = sensitivityProfile.pbMinWinRate;
+      const pbMinRoi = sensitivityProfile.pbMinRoi;
+      const tieMinThreshold = sensitivityProfile.tieMinWinRate;
+      const tieMinRoi = sensitivityProfile.tieMinRoi;
+
+      seqMap.forEach(stat => {
+        const decisivePB = stat.nextP + stat.nextB;
+        const minSamplesPB = stat.length <= 3
+          ? sensitivityProfile.minSamplesShort
+          : sensitivityProfile.minSamplesLong;
+
+        // 1. Candidato PLAYER (1:1, Tie é push) — exige assertividade E lucro positivo (ROI >= pbMinRoi)
+        if (decisivePB >= minSamplesPB) {
+          const wrP = Math.round((stat.nextP / decisivePB) * 100);
+          const roiP = Number((((stat.nextP - stat.nextB) / decisivePB) * 100).toFixed(1));
+          if (wrP >= pbMinWinRate && roiP >= pbMinRoi) {
+            const recencyBonus = stat.isTriggeredNow ? 18 : Math.max(0, 12 - Math.floor((totalLen - stat.lastSeenIdx) / 4));
+            const score = (wrP * 1.15) + Math.min(35, Math.max(0, roiP) * 0.28) + Math.min(18, decisivePB * 2.5) + (stat.recentHits * 2) + recencyBonus + (stat.length * 1.2);
+            playerCandidates.push({
+              id: `adaptive-baccarat-p-${stat.seqKey.toLowerCase()}`,
+              target: 'PLAYER',
+              seq: stat.seq,
+              seqKey: stat.seqKey,
+              length: stat.length,
+              winRate: wrP,
+              wins: stat.nextP,
+              losses: stat.nextB,
+              totalEntries: decisivePB,
+              roi: roiP,
+              recentHits: stat.recentHits,
+              lastSeenIdx: stat.lastSeenIdx,
+              isTriggeredNow: stat.isTriggeredNow,
+              score
+            });
+          }
+        }
+
+        // 2. Candidato BANKER (0.95:1, Tie é push) — exige assertividade E lucro líquido positivo após comissão (ROI >= pbMinRoi)
+        if (decisivePB >= minSamplesPB) {
+          const wrB = Math.round((stat.nextB / decisivePB) * 100);
+          const roiB = Number((((stat.nextB * 0.95 - stat.nextP) / decisivePB) * 100).toFixed(1));
+          if (wrB >= pbMinWinRate && roiB >= pbMinRoi) {
+            const recencyBonus = stat.isTriggeredNow ? 18 : Math.max(0, 12 - Math.floor((totalLen - stat.lastSeenIdx) / 4));
+            const score = (wrB * 1.15) + Math.min(35, Math.max(0, roiB) * 0.28) + Math.min(18, decisivePB * 2.5) + (stat.recentHits * 2) + recencyBonus + (stat.length * 1.2);
+            bankerCandidates.push({
+              id: `adaptive-baccarat-b-${stat.seqKey.toLowerCase()}`,
+              target: 'BANKER',
+              seq: stat.seq,
+              seqKey: stat.seqKey,
+              length: stat.length,
+              winRate: wrB,
+              wins: stat.nextB,
+              losses: stat.nextP,
+              totalEntries: decisivePB,
+              roi: roiB,
+              recentHits: stat.recentHits,
+              lastSeenIdx: stat.lastSeenIdx,
+              isTriggeredNow: stat.isTriggeredNow,
+              score
+            });
+          }
+        }
+
+        // 3. Candidato TIE / TIER (8:1, Player/Banker são perdas) — exige assertividade E ROI elevado
+        const totalAll = stat.nextP + stat.nextB + stat.nextT;
+        if (totalAll >= sensitivityProfile.minSamplesLong && stat.nextT >= sensitivityProfile.minTieHits) {
+          const wrT = Math.round((stat.nextT / totalAll) * 100);
+          const lossesT = stat.nextP + stat.nextB;
+          const roiT = Number((((stat.nextT * 8 - lossesT) / totalAll) * 100).toFixed(1));
+          if (wrT >= tieMinThreshold && roiT >= tieMinRoi) {
+            const recencyBonus = stat.isTriggeredNow ? 22 : Math.max(0, 14 - Math.floor((totalLen - stat.lastSeenIdx) / 5));
+            const score = (wrT * 1.6) + Math.min(25, stat.nextT * 6) + Math.min(40, Math.max(0, roiT) * 0.08) + (stat.recentHits * 2.5) + recencyBonus + (stat.length * 1.5);
+            tieCandidates.push({
+              id: `adaptive-baccarat-t-${stat.seqKey.toLowerCase()}`,
+              target: 'TIE',
+              seq: stat.seq,
+              seqKey: stat.seqKey,
+              length: stat.length,
+              winRate: wrT,
+              wins: stat.nextT,
+              losses: lossesT,
+              totalEntries: totalAll,
+              roi: roiT,
+              recentHits: stat.recentHits,
+              lastSeenIdx: stat.lastSeenIdx,
+              isTriggeredNow: stat.isTriggeredNow,
+              score
+            });
+          }
+        }
       });
-      const baccWinRate = Math.round((winStreak / (testRounds.length || 1)) * 100);
 
-      // ONLY generate if assertiveness > minThreshold
-      if (baccWinRate > minThreshold) {
-        const sniperName = `${hotPatternName}${sniperSuffix}`;
-        if (!existingBaccStrategy) {
+      const sortCandidates = (list: CandidatePattern[]) =>
+        list.sort((a, b) => {
+          if (b.score !== a.score) return b.score - a.score;
+          if (b.winRate !== a.winRate) return b.winRate - a.winRate;
+          if (b.roi !== a.roi) return b.roi - a.roi;
+          return b.totalEntries - a.totalEntries;
+        });
+
+      const selectedCandidates: CandidatePattern[] = [
+        ...sortCandidates(playerCandidates).slice(0, sensitivityProfile.maxPlayer),
+        ...sortCandidates(bankerCandidates).slice(0, sensitivityProfile.maxBanker),
+        ...sortCandidates(tieCandidates).slice(0, sensitivityProfile.maxTie)
+      ];
+
+      const emittedIds = new Set<string>();
+
+      const formatTargetLabel = (t: TargetKey) =>
+        t === 'PLAYER' ? 'Player' : t === 'BANKER' ? 'Banker' : 'Tie (Tier 8:1)';
+
+      selectedCandidates.forEach((cand, idx) => {
+        emittedIds.add(cand.id);
+        const seqLabel = cand.seq.join('→');
+        const targetLabel = formatTargetLabel(cand.target);
+        const stratName = `IA [${cand.length}R]: ${seqLabel} → ${targetLabel}${sniperSuffix}`;
+        const existing = currentStrategies.find(s => s.id === cand.id);
+        const perfObj = {
+          winRate: cand.winRate,
+          totalEntries: cand.totalEntries,
+          wins: cand.wins,
+          losses: cand.losses,
+          roi: cand.roi,
+          maxDrawdown: Number((cand.losses * 1.2).toFixed(1))
+        };
+
+        const rulesObj = {
+          sequencePattern: cand.seq,
+          patternLength: cand.length,
+          predictedEntry: cand.target,
+          bets: [{
+            type: 'even_chance',
+            target: cand.target.toLowerCase(),
+            amount: 1
+          }]
+        };
+
+        if (!existing) {
           generatedStrategies.push({
-            id: baccStrategyId,
-            name: sniperName,
+            id: cand.id,
+            name: stratName,
             gameType: GameType.BACCARAT,
             isActive: true,
-            rules: { bets: baccBets },
-            performance: {
-              winRate: Math.max(68, baccWinRate),
-              totalEntries: testRounds.length,
-              wins: winStreak,
-              losses: testRounds.length - winStreak,
-              roi: 11.4,
-              maxDrawdown: 3.0
-            }
+            rules: rulesObj,
+            performance: perfObj
           });
 
           logs.push({
-            id: `log-creation-bacc-${Date.now()}`,
+            id: `log-creation-bacc-${cand.id}-${Date.now()}-${idx}`,
             timestamp: Date.now(),
-            strategyId: baccStrategyId,
-            strategyName: sniperName,
+            strategyId: cand.id,
+            strategyName: stratName,
             type: 'creation',
-            description: `${descriptionStr} (Assertividade: ${baccWinRate}% > ${minThreshold}%).`,
+            description: `IA detectou novo padrão emergente de ${cand.length} rodadas [${seqLabel}] com entrada em ${targetLabel} (${cand.wins}V/${cand.losses}D · ${cand.winRate}% · ROI ${cand.roi > 0 ? '+' : ''}${cand.roi}%).`,
             oldWinRate: 0,
-            newWinRate: Math.max(68, baccWinRate)
+            newWinRate: cand.winRate
           });
+        } else {
+          const oldWR = existing.performance?.winRate || 0;
+          const oldEntries = existing.performance?.totalEntries || 0;
+          if (cand.winRate !== oldWR || cand.totalEntries !== oldEntries || existing.name !== stratName) {
+            generatedStrategies.push({
+              ...existing,
+              name: stratName,
+              rules: rulesObj,
+              performance: perfObj
+            });
 
-          STRATEGY_EXPLANATIONS[baccStrategyId] = {
-            objective: `Detectar e seguir a sapatilha de maior frequência no Baccarat.`,
-            howItWorks: `Mapeia os resultados da sapatilha e ativa entradas apenas para os padrões quentes com assertividade superior a 60%, ignorando atrasos e ausências.`,
-            patternsAnalyzed: [
-              `Frequência dominante (${recommendedPattern})`,
-              `Filtro de assertividade confirmada > 60%`
-            ],
-            tips: `Seguir as mãos quentes é o método mais direto para surfar sequências no Baccarat.`
-          };
+            if (cand.winRate > oldWR) {
+              logs.push({
+                id: `log-calib-bacc-${cand.id}-${Date.now()}-${idx}`,
+                timestamp: Date.now(),
+                strategyId: cand.id,
+                strategyName: stratName,
+                type: 'calibration',
+                description: `IA recalibrou padrão [${seqLabel}] → ${targetLabel}: win rate subiu de ${oldWR}% para ${cand.winRate}% (${cand.totalEntries} amostras).`,
+                oldWinRate: oldWR,
+                newWinRate: cand.winRate
+              });
+            }
+          }
         }
-      }
+
+        STRATEGY_EXPLANATIONS[cand.id] = {
+          objective: `Detectar a sequência emergente de ${cand.length} rodadas [${seqLabel}] e acionar entrada automática em ${targetLabel}.`,
+          howItWorks: `A cada nova rodada da sapatilha, a IA varre combinações contínuas de 2 a 6 rodadas. Quando a sequência exata [${seqLabel}] se forma no histórico recente, o gatilho dispara entrada imediata em ${targetLabel} (amostragem atual: ${cand.wins} acertos em ${cand.totalEntries} decisões, ROI ${cand.roi >= 0 ? '+' : ''}${cand.roi}%).`,
+          patternsAnalyzed: [
+            `Gatilho Sequencial (${cand.length} rodadas): ${cand.seq.join(' → ')}`,
+            `Alvo de Entrada: ${targetLabel}`,
+            `Desempenho Recente: ${cand.winRate}% de assertividade (${cand.wins}W - ${cand.losses}L)`
+          ],
+          tips: cand.target === 'TIE'
+            ? `Empate (Tie) paga 8:1. Mesmo com win rate a partir de ${tieMinThreshold}%, o retorno positivo acumulado (+${cand.roi}% ROI) gera forte alavancagem com entradas planas ou progressões conservadoras.`
+            : `Padrão emergente com ${cand.winRate}% de assertividade. Opere respeitando o gerenciamento selecionado e acompanhe novas recalibrações contínuas.`
+        };
+      });
+
+      // Recalibrar estratégias adaptativas existentes de 2-6 rodadas que ainda estejam ativas na lista mesmo que tenham saído do Top N
+      currentStrategies
+        .filter(s => s.gameType === GameType.BACCARAT && s.id.startsWith('adaptive-baccarat-') && !emittedIds.has(s.id) && Array.isArray(s.rules?.sequencePattern))
+        .forEach(existing => {
+          const seq: string[] = existing.rules.sequencePattern;
+          const targetEntry: TargetKey = String(existing.rules.predictedEntry || 'BANKER').toUpperCase() as TargetKey;
+          const seqKey = seq.map(normalizeBacc).join('-');
+          const stat = seqMap.get(seqKey);
+          if (!stat) return;
+
+          let wins = 0;
+          let losses = 0;
+          let totalEntries = 0;
+          let wr = 0;
+          let roi = 0;
+
+          if (targetEntry === 'TIE') {
+            wins = stat.nextT;
+            losses = stat.nextP + stat.nextB;
+            totalEntries = wins + losses;
+            wr = totalEntries > 0 ? Math.round((wins / totalEntries) * 100) : 0;
+            roi = totalEntries > 0 ? Number((((wins * 8 - losses) / totalEntries) * 100).toFixed(1)) : 0;
+          } else {
+            wins = targetEntry === 'PLAYER' ? stat.nextP : stat.nextB;
+            losses = targetEntry === 'PLAYER' ? stat.nextB : stat.nextP;
+            totalEntries = wins + losses;
+            wr = totalEntries > 0 ? Math.round((wins / totalEntries) * 100) : 0;
+            const mult = targetEntry === 'BANKER' ? 0.95 : 1.0;
+            roi = totalEntries > 0 ? Number((((wins * mult - losses) / totalEntries) * 100).toFixed(1)) : 0;
+          }
+
+          if (totalEntries > 0 && (wr !== existing.performance?.winRate || totalEntries !== existing.performance?.totalEntries)) {
+            generatedStrategies.push({
+              ...existing,
+              name: `IA [${seq.length}R]: ${seq.join('→')} → ${formatTargetLabel(targetEntry)}${sniperSuffix}`,
+              performance: {
+                winRate: wr,
+                totalEntries,
+                wins,
+                losses,
+                roi,
+                maxDrawdown: Number((losses * 1.2).toFixed(1))
+              }
+            });
+          }
+        });
     }
 
     return {
       newStrategies: generatedStrategies,
-      logs
+      logs,
+      appliedSensitivityProfile: sensitivityProfile
     };
   }
 }
@@ -956,7 +1374,7 @@ export function getStrategyExplanation(strat: Strategy): {
     performanceCommentary = "Aguardando volume de jogo na sessão ativa para calibrar as métricas reativas da IA.";
   } else if (winRate >= 75) {
     performanceCommentary = `Assertividade excepcional de ${winRate.toFixed(1)}% registrada em ${totalEntries} jogadas! Desempenho premium que valida confluência matemática de altíssimo nível.`;
-  } else if (winRate >= 64) {
+  } else if (winRate >= 70) {
     performanceCommentary = `Firme consistência com ${winRate.toFixed(1)}% de acerto em ${totalEntries} amostras. Margem de lucro de elite, perfeita para seguir a gestão à risca.`;
   } else {
     performanceCommentary = `Assertividade atual em ${winRate.toFixed(1)}% com ${totalEntries} entradas. Apresenta comportamento cíclico ou fadiga temporária de padrão.`;
@@ -1120,7 +1538,7 @@ export function getStrategyExplanation(strat: Strategy): {
     if (totalEntries > 0) {
       if (winRate >= 75) {
         liveTip = `🌟 Alta Confluência (${winRate.toFixed(1)}%): ${preset.tips} Devido ao excelente desempenho recente, pode-se operar com ordens cheias ou aplicar Soros Nível 1 com segurança.`;
-      } else if (winRate >= 64) {
+      } else if (winRate >= 70) {
         liveTip = `📈 Margem Saudável (${winRate.toFixed(1)}%): ${preset.tips} Recomenda-se manter o valor padrão de ficha e seguir o plano de Stop Win rigidamente.`;
       } else {
         liveTip = `⚠️ Fadiga de Ciclo (${winRate.toFixed(1)}%): ${preset.tips} O padrão está sob leve oscilação. Sugere-se aguardar uma perda virtual na simulação antes de entrar, ou reduzir as unidades em 50%.`;
@@ -1185,7 +1603,7 @@ export function getStrategyExplanation(strat: Strategy): {
       tips = `⏱️ Aguardando dados: Faça os primeiros lançamentos para que a IA gere dados de ROI, assertividade e desvio padrão para esta estratégia customizada.`;
     } else if (winRate >= 75) {
       tips = `🌟 Desempenho Premium (${winRate.toFixed(1)}%): Essa combinação customizada está em excelente confluência física de giros! Aproveite o momentum favorável mantendo as fichas bem posicionadas.`;
-    } else if (winRate >= 64) {
+    } else if (winRate >= 70) {
       tips = `📈 Alta Assertividade (${winRate.toFixed(1)}%): Estratégia operando dentro das margens normativas de ganho. Mantenha os valores fixos de ficha para blindar o seu bankroll.`;
     } else {
       tips = `⚠️ Zona de Oscilação (${winRate.toFixed(1)}%): Quando a assertividade cai nesta zona, o ideal é revisar as coberturas ou aguardar que a IA adapte novas posições antes de prosseguir com dinheiro real.`;
@@ -1193,18 +1611,32 @@ export function getStrategyExplanation(strat: Strategy): {
 
   } else {
     // Baccarat custom / adaptive explanation
+    const seqPattern = strat.rules?.sequencePattern;
+    const predictedEntry = strat.rules?.predictedEntry;
     const baccPattern = strat.rules?.baccaratPattern || [];
-    const patternStr = baccPattern.length > 0 
-      ? baccPattern.map((p: any) => p.type || '?').join(' → ') 
-      : "Sequência de tendências de cartas";
+    const patternStr = Array.isArray(seqPattern) && seqPattern.length > 0
+      ? seqPattern.join(' → ')
+      : baccPattern.length > 0
+        ? baccPattern.map((p: any) => p.type || '?').join(' → ')
+        : "Sequência de tendências de cartas";
+
+    const resolvedTarget = String(predictedEntry || bets[0]?.target || 'PLAYER/BANKER').toUpperCase();
+    const targetDisplay = resolvedTarget === 'TIE' ? 'Tie (Tier 8:1)' : resolvedTarget === 'BANKER' ? 'Banker' : resolvedTarget === 'PLAYER' ? 'Player' : resolvedTarget;
 
     if (isAdaptive) {
-      objective = `Mapear ciclos de entropia e seguir tendências de pontuação quentes no calcanhar do Baccarat.`;
+      objective = Array.isArray(seqPattern) && seqPattern.length > 0
+        ? `Detectar a sequência emergente de ${seqPattern.length} rodadas [ ${patternStr} ] e acionar entrada em ${targetDisplay}.`
+        : `Mapear ciclos de entropia e seguir padrões emergentes de 2 a 6 rodadas no Baccarat.`;
     } else {
       objective = `Operar padrões e sequências analíticas de cartas configuradas manualmente para o Baccarat.`;
     }
 
-    if (baccPattern.length > 0) {
+    if (Array.isArray(seqPattern) && seqPattern.length > 0) {
+      howItWorks = `A IA monitora continuamente sequências de 2 a 6 rodadas na sapatilha. Sempre que o padrão [ ${patternStr} ] se completa, dispara automaticamente o sinal de entrada em ${targetDisplay} com validação em tempo real.`;
+      entryInstructions = `Quando sair exatamente [ ${patternStr} ], entre na próxima rodada em ${targetDisplay}.`;
+      betSpots.length = 0;
+      betSpots.push(`Sequência: ${patternStr}`, `Entrada: ${targetDisplay}`);
+    } else if (baccPattern.length > 0) {
       howItWorks = `Analisa os últimos resultados do Bead Plate procurando confluência exata com o padrão configurado: [ ${patternStr} ]. Assim que a sequência de vitórias da mesa coincide com este gatilho matemático, o sistema emite o sinal para a próxima entrada.`;
     } else if (bets.length > 0) {
       const baccTarget = bets[0]?.target?.toUpperCase() || 'PLAYER/BANKER';
@@ -1213,18 +1645,20 @@ export function getStrategyExplanation(strat: Strategy): {
       howItWorks = `Monitora a sapatilha de Baccarat em busca de sequências de vitórias consecutivas. Dispara sinais virtuais para confluência e valida o histórico para identificar o melhor momento de entrada.`;
     }
 
-    patternsAnalyzed.push(`Leitura de Shoe: Sequenciamento de Bead Plate e busca de substrings clássicas.`);
-    patternsAnalyzed.push(`Filtro de Densidade: Análise da quebra de padrões repetitivos consecutivos.`);
+    patternsAnalyzed.push(`Leitura Contínua: Varredura de sequências de 2 a 6 rodadas na sapatilha.`);
+    patternsAnalyzed.push(`Alvo Configurado: Entrada direcionada em ${targetDisplay}.`);
     patternsAnalyzed.push(`Mapeamento Real-Time: ${performanceCommentary}`);
 
     if (totalEntries === 0) {
-      tips = `⏱️ Aguardando dados: Insira novos resultados de cartas no Baccarat para calibrar o ROI e assertividade deste padrão customizado.`;
+      tips = `⏱️ Aguardando dados: Insira novos resultados de cartas no Baccarat para calibrar o ROI e assertividade deste padrão.`;
+    } else if (resolvedTarget === 'TIE') {
+      tips = `🎯 Estratégia de Empate (Tie 8:1): Taxa de ${winRate.toFixed(1)}% com ROI de ${perf.roi >= 0 ? '+' : ''}${(perf.roi || 0).toFixed(1)}%. Como o pagamento é 8:1, opere com stake controlada para maximizar ganhos em clusters de empate.`;
     } else if (winRate >= 75) {
-      tips = `🌟 Momento de Dragão (${winRate.toFixed(1)}%): Excelente assertividade! Ideal para aplicar o sistema Soros ou SorosGale leve para maximizar as vitórias seguidas.`;
-    } else if (winRate >= 64) {
-      tips = `📈 Sinal Consolidado (${winRate.toFixed(1)}%): Padrão de cartas muito estável. Continue operando com valor de ficha plano e gerencie o Stop Loss com disciplina.`;
+      tips = `🌟 Alta Confluência (${winRate.toFixed(1)}%): Excelente assertividade! Ideal para aplicar progressões controladas mantendo rigorosamente o Stop Win/Loss.`;
+    } else if (winRate >= 65) {
+      tips = `📈 Sinal Consolidado (${winRate.toFixed(1)}%): Padrão de cartas estável. Continue operando com o modo de gestão escolhido.`;
     } else {
-      tips = `⚠️ Variação de Sapato (${winRate.toFixed(1)}%): Sapato de alta alternância detectado. Se o padrão for de repetição, reduza as unidades ou aguarde a troca da sapatilha de cartas para reavaliar a assertividade.`;
+      tips = `⚠️ Variação de Sapato (${winRate.toFixed(1)}%): Sapato em transição. Aguarde novas rodadas para recalibração automática pela IA.`;
     }
   }
 

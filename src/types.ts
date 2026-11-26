@@ -33,6 +33,7 @@ export interface Bankroll {
   drawdownLimit: number;
   stopWin: number;
   stopLoss: number;
+  isCustomStopLoss?: boolean;
   maxDailyRounds?: number;
 }
 
@@ -84,14 +85,17 @@ export interface ManagementConfig {
   chipSectors?: number;
   chipRacetrack?: number;
   useCategoryChips?: boolean;
-  manualGaleChips?: number[];
   customLabouchereSequence?: number[];
   unitsZero?: number;
   unitsTier?: number;
   keepAtMaxGale?: boolean;
   sniperModeEnabled?: boolean;
   entropyFilterEnabled?: boolean;
+  adaptiveSensitivity?: AdaptiveSensitivity;
+  initialBalance?: number;
 }
+
+export type AdaptiveSensitivity = 'auto' | 'low' | 'medium' | 'high';
 
 export interface Session {
   id: string;

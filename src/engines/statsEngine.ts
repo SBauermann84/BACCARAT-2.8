@@ -271,10 +271,13 @@ export const checkWin = (result: any, entry: string | undefined): boolean => {
   const mappings: Record<string, string[]> = {
     'banker': ['b', 'banker'],
     'player': ['p', 'player'],
-    'tie': ['t', 'tie', 'empate'],
+    'tie': ['t', 'tie', 'empate', 'tier', 'e'],
+    'tier': ['t', 'tie', 'empate', 'tier', 'e'],
+    'empate': ['t', 'tie', 'empate', 'tier', 'e'],
     'b': ['b', 'banker'],
     'p': ['p', 'player'],
-    't': ['t', 'tie', 'empate']
+    't': ['t', 'tie', 'empate', 'tier', 'e'],
+    'e': ['t', 'tie', 'empate', 'tier', 'e']
   };
 
   if (mappings[entStr]) {

@@ -58,8 +58,9 @@ export function buildBigRoad(history: BaccaratHistoryItem[], rows = 6) {
   // Array of placed cells
   const cells: BigRoadCell[] = [];
   
+  const maxColsLimit = Math.max(120, chrono.length + 20);
   // Helper 2D occupancy grid: occupancy[r][c] = boolean
-  const occupied: boolean[][] = Array.from({ length: 100 }, () => Array(100).fill(false));
+  const occupied: boolean[][] = Array.from({ length: Math.max(rows + 2, 12) }, () => Array(maxColsLimit).fill(false));
   // To quickly query cell by (r, c)
   const gridMap = new Map<string, BigRoadCell>();
 
@@ -91,7 +92,7 @@ export function buildBigRoad(history: BaccaratHistoryItem[], rows = 6) {
       currentColumnStart = 0;
     } else if (outcome === lastWinner) {
       // Same streak: try to go down
-      if (row + 1 < rows && !occupied[row + 1][col]) {
+      if (row + 1 < rows && !occupied[row + 1]?.[col]) {
         row++;
       } else {
         // Turn right (dragon tail)
@@ -103,14 +104,16 @@ export function buildBigRoad(history: BaccaratHistoryItem[], rows = 6) {
       currentColumnStart = currentColumnStart + 1;
       // Find row 0 in currentColumnStart or next available column
       col = currentColumnStart;
-      while (occupied[0][col]) {
+      while (occupied[0]?.[col]) {
         col++;
       }
       currentColumnStart = col;
       row = 0;
     }
 
-    occupied[row][col] = true;
+    if (occupied[row]) {
+      occupied[row][col] = true;
+    }
     maxColReached = Math.max(maxColReached, col);
 
     const cell: BigRoadCell = {
@@ -145,8 +148,9 @@ export function computeDerivedRoadSignals(
   const getColHeight = (colIndex: number): number => {
     if (colIndex < 0) return 0;
     let height = 0;
-    for (let r = 0; r < 50; r++) {
-      if (bigRoadOccupied[r][colIndex]) {
+    const maxRows = Math.min(50, bigRoadOccupied.length);
+    for (let r = 0; r < maxRows; r++) {
+      if (bigRoadOccupied[r]?.[colIndex]) {
         height++;
       } else {
         break;
@@ -177,12 +181,12 @@ export function computeDerivedRoadSignals(
     } else {
       // Continuation cell: check occupancy in column (c - gap)
       const targetCol = c - gap;
-      const hasCellAtSameRow = targetCol >= 0 && bigRoadOccupied[r][targetCol];
+      const hasCellAtSameRow = targetCol >= 0 && Boolean(bigRoadOccupied[r]?.[targetCol]);
 
       if (hasCellAtSameRow) {
         signals.push('RED');
       } else {
-        const hasCellAtRowAbove = targetCol >= 0 && bigRoadOccupied[r - 1][targetCol];
+        const hasCellAtRowAbove = targetCol >= 0 && r > 0 && Boolean(bigRoadOccupied[r - 1]?.[targetCol]);
         if (hasCellAtRowAbove) {
           signals.push('BLUE'); // Changed direction at row - 1
         } else {
@@ -203,7 +207,7 @@ export function buildDerivedRoadGrid(
   rows = 6
 ) {
   const cells: DerivedRoadCell[] = [];
-  const occupied: boolean[][] = Array.from({ length: 100 }, () => Array(100).fill(false));
+  const occupied: boolean[][] = Array.from({ length: Math.max(rows + 2, 12) }, () => Array(Math.max(120, signals.length + 20)).fill(false));
 
   let lastColor: 'RED' | 'BLUE' | null = null;
   let currentColumnStart = 0;
@@ -218,7 +222,7 @@ export function buildDerivedRoadGrid(
       col = 0;
       currentColumnStart = 0;
     } else if (color === lastColor) {
-      if (row + 1 < rows && !occupied[row + 1][col]) {
+      if (row + 1 < rows && !occupied[row + 1]?.[col]) {
         row++;
       } else {
         col++;
@@ -227,14 +231,16 @@ export function buildDerivedRoadGrid(
       lastColor = color;
       currentColumnStart++;
       col = currentColumnStart;
-      while (occupied[0][col]) {
+      while (occupied[0]?.[col]) {
         col++;
       }
       currentColumnStart = col;
       row = 0;
     }
 
-    occupied[row][col] = true;
+    if (occupied[row]) {
+      occupied[row][col] = true;
+    }
     maxCol = Math.max(maxCol, col);
     cells.push({ color, row, col });
   });

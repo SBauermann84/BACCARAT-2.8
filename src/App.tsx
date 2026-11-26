@@ -1,22 +1,22 @@
 import React from 'react';
 import { useAppStore } from './store/useAppStore';
-import { GameType, ManagementMode, RiskProfile, GameResult, Strategy } from './types';
+import { GameType, ManagementMode, RiskProfile, GameResult, Strategy, AdaptiveSensitivity } from './types';
 import { useTranslation } from './locales/translations';
 import Layout from './components/Layout';
-import OtherGameInput from './components/OtherGameInput';
+import OtherGameInput, { BaccaratManualTarget } from './components/OtherGameInput';
 import StatsCards from './components/StatsCards';
 import SignalsPanel from './components/SignalsPanel';
 import { ManagementPanel } from './components/ManagementPanel';
 import { findMostProbableEntry, checkWin } from './engines/statsEngine';
 import { calculateScore, generateSignal } from './engines/scoreEngine';
-import { getDynamicBetAndState, calculateProportionalCoverage, getInitialProgressionState, updateProgressionState, generateFibonacciSequence, generatePadovanSequence, getOverrideChipForSignal, calculatePayoutRatioForEntry, getPositionCountForSignal } from './engines/progressionEngine';
+import { getDynamicBetAndState, calculateProportionalCoverage, getInitialProgressionState, updateProgressionState, generateFibonacciSequence, generatePadovanSequence, generateStar22Sequence, generateStar20Sequence, clampManagementLevels, safeRoundMoney, getOverrideChipForSignal, calculatePayoutRatioForEntry, getPositionCountForSignal, getProtectionUnitsForConfig } from './engines/progressionEngine';
 import { learningService } from './services/learningService';
 import { strategyEngine, StrategySignal } from './engines/strategyEngine';
 import { getEnrichedRules } from './lib/rulesEnricher';
 import { trendAnalysisEngine } from './engines/trendAnalysisEngine';
 import { TrendAnalysisPanel } from './components/TrendAnalysisPanel';
 import { DistributionStatsPanel } from './components/DistributionStatsPanel';
-import { dynamicStrategyEngine, AdaptiveLog, STRATEGY_EXPLANATIONS, getStrategyExplanation } from './engines/dynamicStrategyEngine';
+import { dynamicStrategyEngine, AdaptiveLog, STRATEGY_EXPLANATIONS, getStrategyExplanation, resolveAdaptiveSensitivityProfile } from './engines/dynamicStrategyEngine';
 import { COLOR_MAP } from './constants';
 import { PwaInstallWidget } from './components/PwaInstallWidget';
 import { SystemDiagnosticsPanel } from './components/SystemDiagnosticsPanel';
@@ -27,8 +27,7 @@ import { BaccaratPatternMiningPanel } from './components/BaccaratPatternMiningPa
 import { getInitialMinedBaccaratStrategies } from './engines/baccaratPatternMiningEngine';
 import { safeStorage } from './utils/safeStorage';
 
-import { ActionPlanPanel } from './components/ActionPlanPanel';
-import { Activity, Clock, Trash2, History as HistoryIcon, CheckCircle2, ShieldCheck, Plus, Settings, Edit3, BookOpen, TrendingUp, Calculator, Target, DollarSign, Percent, Scale, Sparkles, Award, ShieldAlert, Download, Trophy, AlertTriangle, RotateCcw, Search, Filter, Grid, List, Cpu, Layers, Zap, Check, Flame, PauseCircle, PlayCircle, ChevronRight, Compass, BarChart3, FlaskConical } from 'lucide-react';
+import { Activity, Clock, Trash2, History as HistoryIcon, CheckCircle2, ShieldCheck, Plus, Minus, Settings, Edit3, BookOpen, TrendingUp, Calculator, Target, DollarSign, Percent, Scale, Sparkles, Award, ShieldAlert, Download, Trophy, AlertTriangle, RotateCcw, RefreshCw, Search, Filter, Grid, List, Cpu, Layers, Zap, Check, Flame, PauseCircle, PlayCircle, ChevronRight, Compass, BarChart3, FlaskConical } from 'lucide-react';
 import { runBacktest, runBacktestAsync, getStrategyPositionCount } from './engines/backtestEngine';
 import { MotionConfig } from 'motion/react';
 import StrategyEditor from './components/StrategyEditor';
@@ -159,8 +158,23 @@ export default function App() {
     return currentGameType === GameType.ROULETTE ? (strategiesRoulette || []) : (strategiesBaccarat || []);
   }, [currentGameType, strategiesRoulette, strategiesBaccarat]);
 
+  const minStrategyWinRate = settings?.strategyMinWinRate ?? 70;
+  const adaptiveSensitivity: AdaptiveSensitivity = settings?.adaptiveSensitivity ?? 'auto';
+  const [winRateInput, setWinRateInput] = React.useState<string>(String(minStrategyWinRate));
+
+  React.useEffect(() => {
+    setWinRateInput(String(minStrategyWinRate));
+  }, [minStrategyWinRate]);
+
+  const adjustStrategyMinWinRate = (nextVal: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(nextVal)));
+    setWinRateInput(String(clamped));
+    updateSettings({ strategyMinWinRate: clamped });
+  };
+
   const [backtestSubTab, setBacktestSubTab] = React.useState<GameType>(GameType.BACCARAT);
   const backtestGameType = backtestSubTab;
+  const [manualBaccaratTarget, setManualBaccaratTarget] = React.useState<BaccaratManualTarget>('AUTO');
 
   const [historicalRecommendation, setHistoricalRecommendation] = React.useState<any>(null);
   const [strategySignals, setStrategySignals] = React.useState<StrategySignal[]>([]);
@@ -207,7 +221,7 @@ export default function App() {
     safeStorage.setItem('backtestInitialBetBaccarat_v2', String(backtestInitialBetBaccarat));
   }, [backtestInitialBetBaccarat]);
 
-  const backtestInitialBet = backtestGameType === GameType.ROULETTE ? backtestInitialBetRoulette : Math.max(0.20, backtestInitialBetBaccarat);
+  const backtestInitialBet = backtestGameType === GameType.ROULETTE ? backtestInitialBetRoulette : Math.max(1.00, backtestInitialBetBaccarat);
   const setBacktestInitialBet = (val: number) => {
     if (backtestGameType === GameType.ROULETTE) {
       setBacktestInitialBetRoulette(val);
@@ -444,97 +458,112 @@ export default function App() {
 
   const getManagementSequence = React.useCallback((chipSize: number, levels: number, strategyId: string, mode: ManagementMode) => {
     let positionCount = 1;
-    let multiplier = 2;
+    const multiplier = 2;
+    const effectiveChip = safeRoundMoney(chipSize);
     if (strategyId === 'system-roulette-tpa84') {
       positionCount = 22;
-      multiplier = 2; // Forced standard doubling as per user requests (no tripling)
     } else if (strategyId === 'system-roulette-racetrack') {
       positionCount = 11;
-      multiplier = 2;
     } else {
       const strat = strategies.find(s => s.id === strategyId);
       if (strat) {
         positionCount = getStrategyPositionCount(strat);
       }
-      multiplier = bankroll?.management?.multiplier || 2;
     }
 
-    console.log(`[getManagementSequence] Calculating sequence - Mode: ${mode}, Strategy: ${strategyId}, Max Level/Gale: ${levels}, Base Chip: ${chipSize}, Multiplier: ${multiplier}, Positions Count: ${positionCount}`);
+    const clampedLevels = clampManagementLevels(levels);
+    const seqLen = Math.max(105, clampedLevels + 5);
+    const fibSequence = generateFibonacciSequence(seqLen);
+    const padovanSequence = generatePadovanSequence(seqLen);
+    const star22Seq = generateStar22Sequence(seqLen);
+    const star20Seq = generateStar20Sequence(seqLen);
+
+    const labList: number[] = (bankroll?.management?.customLabouchereSequence && bankroll.management.customLabouchereSequence.length > 0)
+      ? [...bankroll.management.customLabouchereSequence]
+      : [1, 2, 3];
+
+    const isPositiveMode =
+      mode === ManagementMode.SOROS ||
+      mode === ManagementMode.REVERSE_MARTINGALE ||
+      mode === ManagementMode.SYSTEM_1326;
+
+    const maxStepIndex = (mode === ManagementMode.SOROS || mode === ManagementMode.REVERSE_MARTINGALE)
+      ? Math.max(0, clampedLevels - 1)
+      : mode === ManagementMode.SYSTEM_1326
+        ? Math.min(3, clampedLevels)
+        : clampedLevels;
 
     const list = [];
     let accumulated = 0;
+    let kellyBalance = bankroll?.initialBalance && bankroll.initialBalance > 0 ? bankroll.initialBalance : 1000;
 
-    for (let i = 0; i <= levels; i++) {
-      let individualBetSize = chipSize;
+    for (let i = 0; i <= maxStepIndex; i++) {
+      let individualBetSize = effectiveChip;
 
-      const manualChips = bankroll?.management?.manualGaleChips;
-      const isManualOverride = manualChips && manualChips[i] !== undefined && manualChips[i] !== null && manualChips[i] > 0;
-
-      if (isManualOverride) {
-        individualBetSize = manualChips[i];
+      if (mode === ManagementMode.MARTINGALE || mode === ManagementMode.REVERSE_MARTINGALE) {
+        individualBetSize = effectiveChip * Math.pow(multiplier, i);
+      } else if (mode === ManagementMode.SOROS) {
+        individualBetSize = effectiveChip * Math.pow(2, i);
+      } else if (mode === ManagementMode.SYSTEM_1326) {
+        const cycle1326 = [1, 3, 2, 6];
+        individualBetSize = effectiveChip * (cycle1326[Math.min(3, i)] || 1);
+      } else if (mode === ManagementMode.NIVEL_FIXO_RECUPERACAO || mode === ManagementMode.SISTEMA_2_GANHOS || mode === ManagementMode.D_ALEMBERT) {
+        individualBetSize = effectiveChip * (1 + i);
+      } else if (mode === ManagementMode.FIBONACCI) {
+        const fibMultiplier = fibSequence[i] || fibSequence[fibSequence.length - 1];
+        individualBetSize = effectiveChip * fibMultiplier;
+      } else if (mode === ManagementMode.CYCLIC) {
+        const cycle = [1, 2, 4, 8, 16];
+        const cycleMultiplier = cycle[i % cycle.length] || 1;
+        individualBetSize = effectiveChip * cycleMultiplier;
+      } else if (mode === ManagementMode.SISTEMA_2U_REC1) {
+        individualBetSize = effectiveChip * (1 + 2 * i);
+      } else if (mode === ManagementMode.LABOUCHERE) {
+        const labUnits = labList.length === 1 ? labList[0] : (labList[0] + labList[labList.length - 1]);
+        individualBetSize = effectiveChip * labUnits;
+        labList.push(labUnits);
+      } else if (mode === ManagementMode.KELLY_CRITERION) {
+        const minMain = safeRoundMoney(effectiveChip * positionCount);
+        const kellyTotal = safeRoundMoney(Math.max(minMain, kellyBalance * 0.02));
+        individualBetSize = safeRoundMoney(kellyTotal / Math.max(1, positionCount));
+        kellyBalance = Math.max(minMain, kellyBalance - kellyTotal);
+      } else if (mode === ManagementMode.STAR_2_2) {
+        const starMultiplier = i < star22Seq.length ? star22Seq[i] : star22Seq[star22Seq.length - 1];
+        individualBetSize = effectiveChip * starMultiplier;
+      } else if (mode === ManagementMode.STAR_2_0) {
+        const starMultiplier = i < star20Seq.length ? star20Seq[i] : star20Seq[star20Seq.length - 1];
+        individualBetSize = effectiveChip * starMultiplier;
+      } else if (mode === ManagementMode.DUTCH) {
+        const dutchIdx = Math.floor(i / 3);
+        const dutchMultiplier = 1 + dutchIdx * 2;
+        individualBetSize = effectiveChip * dutchMultiplier;
+      } else if (mode === ManagementMode.PADOVAN) {
+        const padovanMultiplier = i < padovanSequence.length ? padovanSequence[i] : padovanSequence[padovanSequence.length - 1];
+        individualBetSize = effectiveChip * padovanMultiplier;
       } else {
-        if (mode === ManagementMode.MARTINGALE || mode === ManagementMode.SOROS) {
-          // Exponential progression: chipSize * multiplier^i
-          individualBetSize = chipSize * Math.pow(multiplier, i);
-        } else if (mode === ManagementMode.NIVEL_FIXO_RECUPERACAO) {
-          // Linear progression: chipSize * (1 + i)
-          individualBetSize = chipSize * (1 + i);
-        } else if (mode === ManagementMode.FIBONACCI) {
-          const fibSequence = generateFibonacciSequence(Math.max(30, levels + 5));
-          const fibMultiplier = fibSequence[i] || fibSequence[fibSequence.length - 1];
-          individualBetSize = chipSize * fibMultiplier;
-        } else if (mode === ManagementMode.CYCLIC) {
-          const cycle = [1, 2, 4, 8, 16];
-          const cycleMultiplier = cycle[i % cycle.length] || 1;
-          individualBetSize = chipSize * cycleMultiplier;
-        } else if (mode === ManagementMode.SISTEMA_2_GANHOS) {
-          individualBetSize = chipSize * (i + 1);
-        } else if (mode === ManagementMode.SISTEMA_2U_REC1) {
-          individualBetSize = chipSize * (1 + 2 * i);
-        } else if (mode === ManagementMode.D_ALEMBERT) {
-          individualBetSize = chipSize * (i + 1);
-        } else if (mode === ManagementMode.STAR_2_2) {
-          const star22Seq = [1, 1, 2, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
-          const starMultiplier = i < star22Seq.length ? star22Seq[i] : star22Seq[star22Seq.length - 1];
-          individualBetSize = chipSize * starMultiplier;
-        } else if (mode === ManagementMode.STAR_2_0) {
-          const star20Seq = [1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
-          const starMultiplier = i < star20Seq.length ? star20Seq[i] : star20Seq[star20Seq.length - 1];
-          individualBetSize = chipSize * starMultiplier;
-        } else if (mode === ManagementMode.DUTCH) {
-          const dutchIdx = Math.floor(i / 3);
-          const dutchMultiplier = 1 + dutchIdx * 2;
-          individualBetSize = chipSize * dutchMultiplier;
-        } else if (mode === ManagementMode.PADOVAN) {
-          const padovanSequence = generatePadovanSequence(Math.max(30, levels + 5));
-          const padovanMultiplier = i < padovanSequence.length ? padovanSequence[i] : padovanSequence[padovanSequence.length - 1];
-          individualBetSize = chipSize * padovanMultiplier;
-        } else {
-          // Fixed or fallback: constant chip size
-          individualBetSize = chipSize;
-        }
+        // FIXED, OSCARS_GRIND (stays 1U on losses)
+        individualBetSize = effectiveChip;
       }
 
-      // Format to 2 decimal places
-      individualBetSize = Number(individualBetSize.toFixed(2));
-
-      // Calculate totalEntry based on covered positions
-      let totalEntry = Number((individualBetSize * positionCount).toFixed(2));
-      accumulated += totalEntry;
-      accumulated = Number(accumulated.toFixed(2));
+      individualBetSize = safeRoundMoney(individualBetSize);
+      const totalEntry = safeRoundMoney(individualBetSize * positionCount);
+      if (isPositiveMode) {
+        if (i === 0) {
+          accumulated = totalEntry;
+        }
+      } else {
+        accumulated = safeRoundMoney(accumulated + totalEntry);
+      }
 
       const stepName = i === 0 ? 'Entrada' : `G${i}`;
-      console.log(`  └─> [Step: ${stepName}] chipValue=${individualBetSize}, totalEntry=${totalEntry}, accumulated=${accumulated}`);
-
       list.push({
-        stepName: stepName,
+        stepName,
         chipValue: individualBetSize,
-        totalEntry: totalEntry,
-        accumulated: accumulated
+        totalEntry,
+        accumulated
       });
     }
 
-    console.log(`[getManagementSequence] Completed sequence. Generated ${list.length} steps. Final Accumulated Cost: ${accumulated}`);
     return list;
   }, [bankroll, strategies]);
 
@@ -701,6 +730,7 @@ export default function App() {
   const [selectedStrategyIdForExplanation, setSelectedStrategyIdForExplanation] = React.useState<string | null>('1');
   const [deletingStrategyId, setDeletingStrategyId] = React.useState<string | null>(null);
   const [confirmRestoreDefaults, setConfirmRestoreDefaults] = React.useState<boolean>(false);
+  const [confirmPurgeLowWinRate, setConfirmPurgeLowWinRate] = React.useState<boolean>(false);
   const [strategyCategoryTab, setStrategyCategoryTab] = React.useState<'all' | 'system' | 'custom' | 'adaptive' | 'elite'>('all');
   const [strategySearchQuery, setStrategySearchQuery] = React.useState<string>('');
   const [strategyStatusFilter, setStrategyStatusFilter] = React.useState<'all' | 'active' | 'paused' | 'signal'>('all');
@@ -869,6 +899,13 @@ export default function App() {
         };
       });
 
+      result.sort((a, b) => {
+        if (a.isTested !== b.isTested) return a.isTested ? -1 : 1;
+        if (b.winRate !== a.winRate) return b.winRate - a.winRate;
+        if (b.roi !== a.roi) return b.roi - a.roi;
+        return b.totalEntries - a.totalEntries;
+      });
+
       setEvaluatedStrategies(result);
     };
 
@@ -1013,7 +1050,7 @@ export default function App() {
     if (isTrendsActive) {
       const mostAssertiveTrend = trendAnalysisEngine.getBaccaratTrends(filteredHistory).mostAssertive;
 
-      if (mostAssertiveTrend && mostAssertiveTrend.confidence >= 70) {
+      if (mostAssertiveTrend && mostAssertiveTrend.confidence >= minStrategyWinRate) {
         signals.push({
           type: mostAssertiveTrend.confidence > 85 ? 'strong' : 'moderate',
           patternName: `🔥 Tendência Quente: ${mostAssertiveTrend.category} - ${mostAssertiveTrend.name}`,
@@ -1029,10 +1066,10 @@ export default function App() {
     const isProbabilityActive = strategies.some(s => s.id === 'system-baccarat-probability' && s.isActive);
 
     if (isProbabilityActive) {
-      const bestProbability = findMostProbableEntry(history, currentGameType);
+      const bestProbability = findMostProbableEntry(filteredHistory, currentGameType);
       
-      // User requested only signals with > 64% assertivity (confidence)
-      if (bestProbability && bestProbability.confidence > 64) {
+      // Only signals with >= minStrategyWinRate% assertivity (confidence)
+      if (bestProbability && bestProbability.confidence >= minStrategyWinRate) {
         signals.push({
           type: bestProbability.confidence > 85 ? 'strong' : 'moderate',
           patternName: bestProbability.patternName,
@@ -1047,8 +1084,8 @@ export default function App() {
     const isHistoricalActive = strategies.some(s => s.id === 'system-baccarat-historical-base' && s.isActive);
 
     if (isHistoricalActive) {
-      const instantHistoricalRec = learningService.getRecommendedEntrySync(currentGameType, filteredHistory);
-      if (instantHistoricalRec && instantHistoricalRec.confidence >= 65) {
+      const instantHistoricalRec = learningService.getRecommendedEntrySync(currentGameType, filteredHistory, minStrategyWinRate);
+      if (instantHistoricalRec && instantHistoricalRec.confidence >= minStrategyWinRate) {
         signals.push({
           type: (instantHistoricalRec.confidence || instantHistoricalRec.winRate) >= 80 ? 'strong' : 'moderate',
           patternName: instantHistoricalRec.patternName || `Base Histórica (${instantHistoricalRec.count} ocorrências)`,
@@ -1063,7 +1100,7 @@ export default function App() {
     }
 
     // Instant Synchronous Strategy Signals Detection (0ms latency)
-    const instantCustomSignals = strategyEngine.findStrategySignalsSync(strategies, filteredHistory, currentGameType);
+    const instantCustomSignals = strategyEngine.findStrategySignalsSync(strategies, filteredHistory, currentGameType, minStrategyWinRate);
     if (instantCustomSignals.length > 0) {
       instantCustomSignals.forEach(sig => {
         const isStratActive = strategies.some(s => s.id === sig.strategyId && s.isActive);
@@ -1077,7 +1114,7 @@ export default function App() {
 
     if (isDelayActive) {
       const last = filteredHistory[0];
-      if (last && last.score && last.score > 64 && signals.length === 0) {
+      if (last && last.score && last.score >= minStrategyWinRate && signals.length === 0) {
         signals.push({
           type: last.score > 85 ? 'strong' : 'moderate',
           patternName: 'Análise de Frequência e Assertividade',
@@ -1104,10 +1141,22 @@ export default function App() {
       return true;
     };
 
-    // Filter signals to ensure they only contain active strategies AND active bet categories (e.g. no inactive colors/dozens/columns)
+    // Filter signals to ensure they only contain active strategies, >= minStrategyWinRate% validation threshold, AND active bet categories
     const filteredSignals = signals.filter(sig => {
       const strat = strategies.find(s => s.id === sig.strategyId);
       if (!strat || !strat.isActive) return false;
+
+      const entryUpper = String(sig.entry || '').toUpperCase().trim();
+      const isTieEntry = entryUpper === 'TIE' || entryUpper === 'EMPATE' || entryUpper === 'T' || entryUpper === 'TIER';
+      const effectiveMinWinRate = isTieEntry ? (minStrategyWinRate >= 75 ? 30 : 25) : minStrategyWinRate;
+
+      if ((sig.confidence ?? 0) < (isTieEntry ? 65 : minStrategyWinRate)) return false;
+
+      const evalStrat = evaluatedStrategies.find(item => item.strat.id === sig.strategyId);
+      if (evalStrat && evalStrat.totalEntries >= 2) {
+        if (evalStrat.winRate < effectiveMinWinRate) return false;
+        if (isTieEntry && (evalStrat.roi ?? 0) <= 0) return false;
+      }
 
       // Check if entry belongs to a category that is not active in the strategy panel
       const category = getEntryBetCategory(sig.entry, sig.patternName || '');
@@ -1155,18 +1204,18 @@ export default function App() {
     // We do NOT truncate the signals list so the user can see all active confirmations,
     // but the highest assertiveness (strategyWinRate) signal is always at index 0 and takes priority.
     return signalsWithWinRate;
-  }, [filteredHistory, history, currentGameType, strategies, evaluatedStrategies]);
+  }, [filteredHistory, history, currentGameType, strategies, evaluatedStrategies, minStrategyWinRate]);
 
   // Fetch historical Recommendation & Strategy Signals
   React.useEffect(() => {
     if (filteredHistory.length >= 2) {
-      learningService.getRecommendedEntry(currentGameType, filteredHistory).then(setHistoricalRecommendation);
-      strategyEngine.findStrategySignals(strategies, filteredHistory, currentGameType).then(setStrategySignals);
+      learningService.getRecommendedEntry(currentGameType, filteredHistory, minStrategyWinRate).then(setHistoricalRecommendation);
+      strategyEngine.findStrategySignals(strategies, filteredHistory, currentGameType, minStrategyWinRate).then(setStrategySignals);
     } else {
       setHistoricalRecommendation(null);
       setStrategySignals([]);
     }
-  }, [filteredHistory, currentGameType, strategies]);
+  }, [filteredHistory, currentGameType, strategies, minStrategyWinRate]);
 
   // Sync back to store for actions that need it
   React.useEffect(() => {
@@ -1188,13 +1237,61 @@ export default function App() {
     return (wins / signalResults.length) * 100;
   }, [filteredHistory]);
 
+  const normalizeBaccaratEntryTarget = (entry: any): 'PLAYER' | 'BANKER' | 'TIE' | null => {
+    const s = String(entry || '').toUpperCase().trim();
+    if (!s) return null;
+    if (s === 'B' || s.includes('BANKER') || s.includes('BANCA') || s.includes('BANQUEIRO')) return 'BANKER';
+    if (s === 'T' || s.includes('TIE') || s.includes('TIER') || s.includes('EMPATE')) return 'TIE';
+    if (s === 'P' || s.includes('PLAYER') || s.includes('JOGADOR')) return 'PLAYER';
+    return null;
+  };
+
+  const isActiveProgressionCycle = (state: ReturnType<typeof getDynamicBetAndState>): boolean => (
+    state.currentLevel > 0 ||
+    state.consecutiveWins > 0 ||
+    (state.cycleProfit || 0) < -0.001 ||
+    (state.cycleLoss || 0) > 0.001 ||
+    (state.systemUnits || 1) > 1 ||
+    (state.dutchBlockRounds || 0) > 0 ||
+    (state.labouchereLossSteps || 0) > 0
+  );
+
+  const resolveEffectiveBaccaratTarget = React.useCallback((
+    hist: GameResult[],
+    mgmt: any,
+    sig: any,
+    mode: BaccaratManualTarget
+  ): 'PLAYER' | 'BANKER' | 'TIE' | null => {
+    if (mode === 'RECORD_ONLY') return null;
+    if (mode === 'PLAYER' || mode === 'BANKER' || mode === 'TIE') return mode;
+
+    const sigTarget = normalizeBaccaratEntryTarget(sig?.entry);
+    if (sigTarget) return sigTarget;
+
+    const baseState = getDynamicBetAndState(hist, mgmt, 1, getOverrideChipForSignal(sig, mgmt));
+    if (isActiveProgressionCycle(baseState)) {
+      for (const h of hist) {
+        const metaTarget = normalizeBaccaratEntryTarget(h?.metadata?.betTarget);
+        if (metaTarget) return metaTarget;
+        if (h.isWin !== undefined) break;
+      }
+      return 'PLAYER';
+    }
+    return null;
+  }, []);
+
+  const effectiveBaccaratTarget = React.useMemo(() => {
+    return resolveEffectiveBaccaratTarget(filteredHistory, bankroll.management, activeSignals[0], manualBaccaratTarget);
+  }, [filteredHistory, bankroll.management, activeSignals, manualBaccaratTarget, resolveEffectiveBaccaratTarget]);
+
   const nextBetState = React.useMemo(() => {
     const activeSig = activeSignals[0];
-    const positions = getPositionCountForSignal(activeSig);
+    const positions = getPositionCountForSignal(activeSig, currentGameType);
     const overrideChip = getOverrideChipForSignal(activeSig, bankroll.management);
-    const targetPayoutRatio = activeSig ? calculatePayoutRatioForEntry(activeSig.entry, activeSig) : undefined;
+    const entryForPayout = effectiveBaccaratTarget || activeSig?.entry;
+    const targetPayoutRatio = entryForPayout ? calculatePayoutRatioForEntry(entryForPayout, activeSig) : undefined;
     return getDynamicBetAndState(filteredHistory, bankroll.management, positions, overrideChip, targetPayoutRatio);
-  }, [filteredHistory, bankroll.management, activeSignals]);
+  }, [filteredHistory, bankroll.management, activeSignals, currentGameType, effectiveBaccaratTarget]);
 
   const derivedStats = React.useMemo(() => {
     const profit = filteredHistory.reduce((acc, h) => acc + (h.profit || 0), 0);
@@ -1216,53 +1313,36 @@ export default function App() {
       if (dd > maxDD) maxDD = dd;
     });
 
-    // Highest Gale level calculation chronologically
+    // Highest progression level reached chronologically via progressionEngine
     let maxGaleLevelReached = 0;
-    let currentGale = 0;
-    const isRecoveryMode = [
-      ManagementMode.MARTINGALE,
-      ManagementMode.FIBONACCI,
-      ManagementMode.D_ALEMBERT,
-      ManagementMode.CYCLIC,
-      ManagementMode.SISTEMA_2_GANHOS,
-      ManagementMode.SISTEMA_2U_REC1,
-      ManagementMode.OSCARS_GRIND,
-      ManagementMode.LABOUCHERE,
-      ManagementMode.NIVEL_FIXO_RECUPERACAO,
-      ManagementMode.STAR_2_2,
-      ManagementMode.STAR_2_0
-    ].includes(bankroll.management?.mode);
+    if (bankroll.management) {
+      let progState = getInitialProgressionState(bankroll.management, 1);
+      let runningBalance = initialBalance;
+      chronoHistory.forEach(h => {
+        const win = h.isWin;
+        const resStr = String(h.result).toUpperCase().trim();
+        const isTie = resStr === 'TIE' || resStr === 'T' || resStr === 'EMPATE' || resStr === 'E';
+        const isPush = win === undefined || (h.profit === 0 && isTie);
+        if (isPush) return;
 
-    let runningProfitForGale = 0;
-    let maxRunningProfitForGale = 0;
-
-    chronoHistory.forEach(h => {
-      const win = h.isWin;
-      const resStr = String(h.result).toUpperCase().trim();
-      const isTie = resStr === 'TIE' || resStr === 'T' || resStr === 'EMPATE' || resStr === 'E';
-      const isPush = win === undefined || (h.profit === 0 && (win === undefined || isTie || h.gameType === GameType.BACCARAT));
-
-      if (isPush) return;
-
-      runningProfitForGale += h.profit || 0;
-      if (runningProfitForGale > maxRunningProfitForGale) {
-        maxRunningProfitForGale = runningProfitForGale;
-      }
-
-      if (win === false) {
-        currentGale += 1;
-        if (currentGale > maxGaleLevelReached) {
-          maxGaleLevelReached = currentGale;
+        runningBalance += (h.profit || 0);
+        const hPayoutRatio = (h.betSize && h.betSize > 0 && h.profit && h.profit > 0 && win)
+          ? Number((h.profit / h.betSize).toFixed(4))
+          : undefined;
+        progState = updateProgressionState(
+          progState,
+          win === true,
+          h.profit || 0,
+          bankroll.management,
+          1,
+          undefined,
+          hPayoutRatio
+        );
+        if ((progState.currentLevel || 0) > maxGaleLevelReached) {
+          maxGaleLevelReached = progState.currentLevel || 0;
         }
-      }
-
-      const hasRecovered = isRecoveryMode && (runningProfitForGale >= maxRunningProfitForGale);
-      if (hasRecovered) {
-        currentGale = 0;
-      } else if (bankroll.management?.mode === ManagementMode.FIXED) {
-        currentGale = 0;
-      }
-    });
+      });
+    }
 
     const avgScore = filteredHistory.length > 0 
       ? (filteredHistory.reduce((acc, h) => acc + (h.score || 0), 0) / filteredHistory.length)
@@ -1276,7 +1356,7 @@ export default function App() {
       winRate,
       maxGaleUsed: maxGaleLevelReached
     };
-  }, [filteredHistory, bankroll.initialBalance, winRate, bankroll.management?.mode]);
+  }, [filteredHistory, bankroll.initialBalance, winRate, bankroll.management]);
 
   const isAutoPaused = React.useMemo(() => {
     if (settings.autoPauseEnabled === false) return false;
@@ -1633,7 +1713,7 @@ export default function App() {
           const customManagement = {
             ...bankroll.management,
             initialBet: backtestInitialBet,
-            multiplier: bankroll.management.multiplier
+            multiplier: 2
           };
           const bres = runBacktest(rouletteResults, strat, customManagement, bankroll.stopWin, bankroll.stopLoss);
           return {
@@ -1820,8 +1900,8 @@ export default function App() {
     );
     
     const limit = backtestGameType === GameType.ROULETTE 
-      ? (settings.backtestLimitRoulette ?? settings.backtestLimit ?? 1000)
-      : (settings.backtestLimitBaccarat ?? settings.backtestLimit ?? 1000);
+      ? (settings.backtestLimitRoulette ?? settings.backtestLimit ?? 20000)
+      : (settings.backtestLimitBaccarat ?? settings.backtestLimit ?? 20000);
     const historyData = backtestGameType === GameType.ROULETTE ? backtestHistoryRoulette : backtestHistoryBaccarat;
     const data = (historyData || []).slice(0, limit);
     
@@ -1874,11 +1954,7 @@ export default function App() {
                         ? backtestInitialBet * 25
                         : backtestInitialBet)
                 : backtestInitialBet,
-              multiplier: s.gameType === GameType.ROULETTE
-                ? (s.id === 'system-roulette-tpa84' || s.id === 'system-roulette-racetrack' || s.id === 'system-roulette-angel84'
-                    ? 2
-                    : bankroll.management.multiplier)
-                : bankroll.management.multiplier
+              multiplier: 2
             };
             const res = await runBacktestAsync(data, s, customManagement, bankroll.stopWin, bankroll.stopLoss, undefined);
             
@@ -1967,11 +2043,7 @@ export default function App() {
                     ? backtestInitialBet * 25
                     : backtestInitialBet)
             : backtestInitialBet,
-          multiplier: s.gameType === GameType.ROULETTE
-            ? (s.id === 'system-roulette-tpa84' || s.id === 'system-roulette-racetrack' || s.id === 'system-roulette-angel84'
-                ? 2
-                : bankroll.management.multiplier)
-            : bankroll.management.multiplier
+          multiplier: 2
         };
 
         runBacktestAsync(data, s, customManagement, bankroll.stopWin, bankroll.stopLoss, undefined)
@@ -2036,64 +2108,80 @@ export default function App() {
     // Fetch fresh store state to prevent stale react closures
     const freshStore = useAppStore.getState();
     const freshHistory = freshStore.historyBaccarat || [];
-    const freshBankroll = freshStore.bankrollBaccarat || freshStore.bankroll;
+    const freshBankroll = (freshStore.isSimulationMode ? freshStore.simulationBankrollBaccarat : freshStore.bankrollBaccarat) || freshStore.bankroll;
 
     const analysis = { result: val };
     
     // Use the first active signal (highest confidence) from the active strategies
     const activeSignal = activeSignals[0];
+    const effectiveTarget = resolveEffectiveBaccaratTarget(
+      freshHistory,
+      freshBankroll.management,
+      activeSignal,
+      manualBaccaratTarget
+    );
+    const isUsingAutoSignalStrategy = Boolean(activeSignal && manualBaccaratTarget === 'AUTO');
     
     let positionCount = 1;
 
     // Calculate current dynamic bet size beforehand so it can be passed to the strategy win analyzer
-    const overrideChip = getOverrideChipForSignal(activeSignal, freshBankroll.management);
-    const targetPayoutRatio = activeSignal ? calculatePayoutRatioForEntry(activeSignal.entry, activeSignal) : undefined;
+    const overrideChip = getOverrideChipForSignal(isUsingAutoSignalStrategy ? activeSignal : undefined, freshBankroll.management);
+    const entryForCalc = effectiveTarget || (isUsingAutoSignalStrategy ? activeSignal?.entry : undefined);
+    const targetPayoutRatio = entryForCalc ? calculatePayoutRatioForEntry(entryForCalc, isUsingAutoSignalStrategy ? activeSignal : undefined) : undefined;
     const { currentBetSize } = getDynamicBetAndState(freshHistory, freshBankroll.management, positionCount, overrideChip, targetPayoutRatio);
     const betSize = currentBetSize;
 
-    let isWin = undefined;
-    let strategy = undefined;
+    let isWin: boolean | undefined = undefined;
+    let strategy: Strategy | undefined = undefined;
     
     const valStr = String(val).toUpperCase().trim();
-    const entStr = activeSignal?.entry ? String(activeSignal.entry).toUpperCase().trim() : '';
-    const isBaccaratTieResult = valStr === 'T' || valStr === 'TIE' || valStr === 'EMPATE' || valStr === 'E';
+    const entStr = effectiveTarget || (isUsingAutoSignalStrategy && activeSignal?.entry ? String(activeSignal.entry).toUpperCase().trim() : '');
+    const isBaccaratTieResult = valStr === 'T' || valStr === 'TIE' || valStr === 'TIER' || valStr === 'EMPATE' || valStr === 'E';
+    const isEntryTie = entStr === 'TIE' || entStr === 'TIER' || entStr === 'EMPATE' || entStr === 'T' || entStr === 'E';
     const isBetOnPlayerOrBanker = (entStr.includes('PLAYER') || entStr.includes('BANKER') || entStr.includes('JOGADOR') || entStr.includes('BANQUEIRO') || entStr === 'P' || entStr === 'B');
-    const isBaccaratTiePush = isBaccaratTieResult && (isBetOnPlayerOrBanker || (!entStr.includes('TIE') && !entStr.includes('EMPATE') && entStr !== 'T'));
+    const isBaccaratTiePush = Boolean(effectiveTarget) && isBaccaratTieResult && (isBetOnPlayerOrBanker || !isEntryTie);
 
-    if (activeSignal) {
-      strategy = strategies.find(s => s.id === activeSignal.strategyId);
-      if (strategy && strategy.rules && strategy.rules.bets && strategy.rules.bets.length > 0) {
+    if (effectiveTarget) {
+      if (isUsingAutoSignalStrategy && activeSignal) {
+        strategy = strategies.find(s => s.id === activeSignal.strategyId);
+      }
+      if (isBaccaratTiePush) {
+        isWin = undefined;
+      } else if (strategy && strategy.rules && strategy.rules.bets && strategy.rules.bets.length > 0) {
         // Check if overall strategy resulted in positive profit with the current bet size
         isWin = strategyEngine.checkStrategyWin(strategy, val, betSize, freshBankroll.management);
-      } else if (isBaccaratTiePush) {
-        isWin = undefined;
       } else {
-        isWin = checkWin(val, activeSignal.entry);
+        isWin = checkWin(val, effectiveTarget);
       }
     }
     
-    const signalType = activeSignal ? activeSignal.type : undefined;
+    const signalType = isUsingAutoSignalStrategy && activeSignal ? activeSignal.type : undefined;
     
-    const localMinChip = freshBankroll.management.minChip || (currentGameType === GameType.BACCARAT ? 0.20 : 0.10);
+    const protUnits = getProtectionUnitsForConfig(freshBankroll.management, currentGameType === GameType.BACCARAT);
+    const tieCoverAmount = (effectiveTarget && !isEntryTie && protUnits > 0)
+      ? Number((betSize * protUnits).toFixed(2))
+      : 0;
+
     let profit = 0;
     if (isBaccaratTiePush) {
-      profit = 0;
+      profit = tieCoverAmount > 0 ? Number((tieCoverAmount * 8).toFixed(2)) : 0;
       isWin = undefined;
     } else if (isWin !== undefined) {
       if (strategy && strategy.rules && strategy.rules.bets && strategy.rules.bets.length > 0) {
-        profit = strategyEngine.calculateStrategySpinProfit(strategy, val, betSize, freshBankroll.management);
+        const rawProfit = strategyEngine.calculateStrategySpinProfit(strategy, val, betSize, freshBankroll.management);
+        profit = Number((rawProfit - tieCoverAmount).toFixed(2));
       } else {
-        const ent = activeSignal?.entry.toLowerCase() || '';
+        const ent = (effectiveTarget || '').toLowerCase();
         if (isWin) {
-          let multiplier = 1; // Default 1:1 profit
+          let payoutMult = 1; // Default 1:1 profit
           if (ent.includes('banker') || ent === 'b' || ent.includes('banca') || ent.includes('banqueiro')) {
-            multiplier = 0.95;
-          } else if (ent.includes('empate') || ent === 't' || ent.includes('tie')) {
-            multiplier = 8;
+            payoutMult = 0.95;
+          } else if (ent.includes('empate') || ent === 't' || ent.includes('tie') || ent.includes('tier')) {
+            payoutMult = 8;
           }
-          profit = betSize * multiplier;
+          profit = Number(((betSize * payoutMult) - tieCoverAmount).toFixed(2));
         } else {
-          profit = -betSize;
+          profit = Number((-(betSize + tieCoverAmount)).toFixed(2));
         }
       }
     }
@@ -2109,23 +2197,26 @@ export default function App() {
       sessionId: 'sess-1',
       metadata: {
         ...analysis,
-        betSize,
-        positionCount
+        betTarget: effectiveTarget || undefined,
+        betSize: effectiveTarget ? betSize : undefined,
+        positionCount,
+        tieCoverAmount
       },
       score,
-      signal: signal.message,
+      signal: effectiveTarget ? (isUsingAutoSignalStrategy && activeSignal ? activeSignal.patternName : `Alvo ${effectiveTarget}`) : signal.message,
       signalType,
       volatility: 0.1,
       isWin,
       profit,
-      betSize,
+      betSize: effectiveTarget ? betSize : undefined,
       positionCount
     };
 
     // 1. Synchronous & Immediate UI State Update (< 2ms response)
+    const isSimActive = useAppStore.getState().isSimulationMode;
     addResult(result);
-    if (profit !== 0) {
-      updateBankroll({ balance: freshBankroll.balance + profit });
+    if (profit !== 0 && !isSimActive) {
+      updateBankroll({ balance: Number((freshBankroll.balance + profit).toFixed(2)) });
     }
 
     // 2. Non-blocking asynchronous background execution for AI learning, backtesting & calibrations
@@ -2141,49 +2232,72 @@ export default function App() {
 
       // Adaptive Accuracy: Update performance of ALL strategies of the current game type in one batch
       const updatedHistory = [result, ...freshHistory];
+      const latestStoreState = useAppStore.getState();
+      const accumulatedCalibrationHistory = !latestStoreState.isSimulationMode && (latestStoreState.backtestHistoryBaccarat?.length || 0) > updatedHistory.length
+        ? latestStoreState.backtestHistoryBaccarat
+        : updatedHistory;
       const strategyBulkUpdates: Array<{ id: string; update: Partial<Strategy> }> = [];
 
       // For maximum UI fluency and zero-lag performance, real-time calibrations are evaluated on the recent 300-spin window
-      const liveCalibrationHistory = updatedHistory.slice(0, 300);
+      const liveCalibrationHistory = accumulatedCalibrationHistory.slice(0, 300);
 
-      strategies.filter(s => s.gameType === currentGameType).forEach(strat => {
-        const customManagement = {
-          ...freshBankroll.management,
-          mode: selectedBacktestManagementMode,
-          initialBet: backtestInitialBet,
-          multiplier: freshBankroll.management.multiplier
-        };
-        const perf = runBacktest(liveCalibrationHistory, strat, customManagement, freshBankroll.stopWin, freshBankroll.stopLoss);
-        strategyBulkUpdates.push({
-          id: strat.id,
-          update: { 
-            performance: {
-              ...strat.performance,
-              winRate: Math.round(perf.winRate),
-              wins: perf.wins,
-              losses: perf.losses,
-              roi: perf.roi,
-              maxDrawdown: perf.maxDrawdown,
-              totalEntries: perf.wins + perf.losses
-            }
+      const freshStrategiesForGame = (
+        currentGameType === GameType.ROULETTE
+          ? latestStoreState.strategiesRoulette
+          : latestStoreState.strategiesBaccarat
+      ) || latestStoreState.strategies || strategies;
+
+      const liveSensitivity = latestStoreState.settings?.adaptiveSensitivity ?? adaptiveSensitivity;
+      const adaptiveResult = isAdaptiveIAEnabled
+        ? dynamicStrategyEngine.analyzeAndGenerateStrategies(
+            liveCalibrationHistory,
+            freshStrategiesForGame,
+            currentGameType,
+            freshBankroll.management,
+            minStrategyWinRate,
+            liveSensitivity
+          )
+        : { newStrategies: [], logs: [] };
+
+      const adaptiveUpdatedIds = new Set(adaptiveResult.newStrategies.map(s => s.id));
+
+      freshStrategiesForGame
+        .filter(s => s.gameType === currentGameType && !adaptiveUpdatedIds.has(s.id) && !(isAdaptiveIAEnabled && s.id.startsWith('adaptive-')))
+        .forEach(strat => {
+          const customManagement = {
+            ...freshBankroll.management,
+            mode: selectedBacktestManagementMode,
+            initialBet: backtestInitialBet,
+            multiplier: 2
+          };
+          const perf = runBacktest(liveCalibrationHistory, strat, customManagement, freshBankroll.stopWin, freshBankroll.stopLoss);
+          const nextTotalEntries = perf.wins + perf.losses;
+          const prevTotalEntries = strat.performance?.totalEntries || 0;
+          if (nextTotalEntries === 0 && prevTotalEntries > 0 && liveCalibrationHistory.length < 10) {
+            return;
           }
+          strategyBulkUpdates.push({
+            id: strat.id,
+            update: {
+              performance: {
+                ...strat.performance,
+                winRate: Math.round(perf.winRate),
+                wins: perf.wins,
+                losses: perf.losses,
+                roi: perf.roi,
+                maxDrawdown: perf.maxDrawdown,
+                totalEntries: nextTotalEntries
+              }
+            }
+          });
         });
-      });
 
       // --- MOTOR REVOLUCIONÁRIO DE IA ADAPTATIVA INTEGRADO ---
       if (isAdaptiveIAEnabled) {
-        const adaptiveResult = dynamicStrategyEngine.analyzeAndGenerateStrategies(
-          liveCalibrationHistory,
-          strategies,
-          currentGameType,
-          freshBankroll.management
-        );
-
-        // Se gerou ou melhorou estratégias adaptativas autônomas, adiciona ou atualiza no store
         const deletedIds = useAppStore.getState().deletedSystemStrategyIds || [];
         adaptiveResult.newStrategies.forEach(newStrat => {
           if (deletedIds.includes(newStrat.id)) return; // Don't re-add deleted strategies
-          const alreadyExists = strategies.some(s => s.id === newStrat.id);
+          const alreadyExists = freshStrategiesForGame.some(s => s.id === newStrat.id);
           if (alreadyExists) {
             strategyBulkUpdates.push({
               id: newStrat.id,
@@ -2257,11 +2371,6 @@ export default function App() {
         setBacktestAlerts([recoveryAlert]);
       }
     }, 400);
-
-    // Update global balance
-    if (profit !== 0) {
-      updateBankroll({ balance: freshBankroll.balance + profit });
-    }
 
     // Check if maxDailyRounds is reached after adding the result
     const latestStoreState = useAppStore.getState();
@@ -2460,6 +2569,15 @@ export default function App() {
                 config={bankroll.management}
                 activeSignal={activeSignals[0]}
                 isAutoPaused={isAutoPaused}
+                manualTarget={manualBaccaratTarget}
+                onManualTargetChange={setManualBaccaratTarget}
+                effectiveTarget={effectiveBaccaratTarget}
+                isRecoveryContinuation={
+                  manualBaccaratTarget === 'AUTO' &&
+                  !activeSignals[0] &&
+                  isActiveProgressionCycle(nextBetState) &&
+                  Boolean(effectiveBaccaratTarget)
+                }
               />
 
               {/* Row Grid below the Input Component */}
@@ -2624,7 +2742,13 @@ export default function App() {
                       </div>
                     </div>
                   ) : (
-                    <SignalsPanel signals={activeSignals} winRate={winRate} currentGaleLevel={nextBetState.currentLevel} sequenceBaseBet={nextBetState.sequenceBaseBet} />
+                    <SignalsPanel
+                      signals={activeSignals}
+                      winRate={winRate}
+                      currentGaleLevel={nextBetState.currentLevel}
+                      sequenceBaseBet={nextBetState.sequenceBaseBet}
+                      currentBetSize={nextBetState.currentBetSize}
+                    />
                   )}
                 </div>
               </div>
@@ -2650,14 +2774,20 @@ export default function App() {
           );
 
           const eliteItems = filteredEvaluatedStrategies
-            .filter(item => item.winRate >= 64)
-            .sort((a, b) => b.winRate - a.winRate);
+            .filter(item => item.totalEntries > 0 && item.winRate >= minStrategyWinRate)
+            .sort((a, b) => {
+              if (b.winRate !== a.winRate) return b.winRate - a.winRate;
+              return b.roi - a.roi;
+            });
 
           const totalCount = filteredEvaluatedStrategies.length;
           const activeCount = filteredEvaluatedStrategies.filter(i => i.strat.isActive).length;
           const pausedCount = filteredEvaluatedStrategies.filter(i => !i.strat.isActive).length;
           const withSignalCount = filteredEvaluatedStrategies.filter(i => activeSignals.some(s => s.strategyId === i.strat.id)).length;
-          const avgWinRate = totalCount > 0 ? (filteredEvaluatedStrategies.reduce((acc, curr) => acc + curr.winRate, 0) / totalCount).toFixed(1) : '0.0';
+          const testedEvaluatedStrategies = filteredEvaluatedStrategies.filter(i => i.totalEntries > 0);
+          const avgWinRate = testedEvaluatedStrategies.length > 0
+            ? (testedEvaluatedStrategies.reduce((acc, curr) => acc + curr.winRate, 0) / testedEvaluatedStrategies.length).toFixed(1)
+            : '0.0';
 
           // Apply Category Sub-Tab
           let currentCategoryList = filteredEvaluatedStrategies;
@@ -2715,8 +2845,25 @@ export default function App() {
               rules.push({ icon: Zap, label: 'Atraso Relativo', value: 'Confluência de Ausência Extrema', status: 'active' });
               rules.push({ icon: Target, label: 'Entrada', value: 'Reversão de Zonas Ausentes', status: 'active' });
             } else if (strat.id.startsWith('adaptive-')) {
-              rules.push({ icon: Cpu, label: 'Motor IA', value: 'Calibração Adaptativa em Tempo Real', status: 'active' });
-              rules.push({ icon: Sparkles, label: 'Ponderação', value: 'Ajuste Dinâmico por Assertividade', status: 'active' });
+              const seq = Array.isArray(strat.rules?.sequencePattern) ? strat.rules.sequencePattern : null;
+              const pred = strat.rules?.predictedEntry;
+              if (seq && seq.length > 0 && pred) {
+                rules.push({
+                  icon: Cpu,
+                  label: `Gatilho (${seq.length} rod.)`,
+                  value: `${seq.join('→')} ⇒ ${pred}`,
+                  status: 'active'
+                });
+                rules.push({
+                  icon: Sparkles,
+                  label: pred === 'TIE' ? 'Alvo Tier (8:1)' : 'Alvo Adaptativo',
+                  value: pred === 'TIE' ? 'Empate / Tie (Payout 8:1)' : `${pred} (Calibração Contínua)`,
+                  status: 'active'
+                });
+              } else {
+                rules.push({ icon: Cpu, label: 'Motor IA', value: 'Calibração Adaptativa em Tempo Real', status: 'active' });
+                rules.push({ icon: Sparkles, label: 'Ponderação', value: 'Ajuste Dinâmico por Assertividade', status: 'active' });
+              }
             } else {
               const tc = strat.rules?.triggerConfig;
               if (tc?.minDelay > 0) {
@@ -2751,15 +2898,34 @@ export default function App() {
                     <p className="text-[9px] text-white/40 uppercase tracking-wider">Acompanhe, organize e reconfigure suas diretrizes de confluência probabilística em tempo real</p>
                  </div>
                  <div className="flex flex-wrap items-center gap-3">
-                   <button
-                     onClick={() => {
-                       purgeUnderperformingStrategies(40, 2);
-                     }}
-                     className="flex items-center gap-1.5 px-3.5 py-2 bg-red-500/10 border border-red-500/30 text-red-400 hover:bg-red-500/20 hover:text-red-300 rounded-xl font-bold text-[10px] uppercase tracking-widest transition-all cursor-pointer"
-                     title="Excluir imediatamente todas as estratégias (sistema, criadas e personalizadas) com assertividade abaixo de 40%"
-                   >
-                     <Trash2 size={13} /> Limpar &lt; 40%
-                   </button>
+                   {confirmPurgeLowWinRate ? (
+                     <div className="flex items-center gap-1.5 bg-red-950/80 border border-red-500/40 p-1.5 rounded-xl animate-in fade-in duration-200">
+                       <span className="text-[9px] font-black text-red-300 uppercase tracking-wider px-1">Limpar &lt; 40%?</span>
+                       <button
+                         onClick={() => {
+                           purgeUnderperformingStrategies(40, 5);
+                           setConfirmPurgeLowWinRate(false);
+                         }}
+                         className="px-2 py-1 bg-red-600 hover:bg-red-500 text-white font-bold rounded-lg text-[9px] uppercase tracking-wider transition-all cursor-pointer"
+                       >
+                         Sim
+                       </button>
+                       <button
+                         onClick={() => setConfirmPurgeLowWinRate(false)}
+                         className="px-2 py-1 bg-white/10 hover:bg-white/20 text-white font-bold rounded-lg text-[9px] uppercase tracking-wider transition-all cursor-pointer"
+                       >
+                         Não
+                       </button>
+                     </div>
+                   ) : (
+                     <button
+                       onClick={() => setConfirmPurgeLowWinRate(true)}
+                       className="flex items-center gap-1.5 px-3.5 py-2 bg-red-500/10 border border-red-500/30 text-red-400 hover:bg-red-500/20 hover:text-red-300 rounded-xl font-bold text-[10px] uppercase tracking-widest transition-all cursor-pointer"
+                       title="Excluir estratégias testadas (5+ entradas) com assertividade abaixo de 40%, mantendo todas com 40% ou mais"
+                     >
+                       <Trash2 size={13} /> Limpar &lt; 40%
+                     </button>
+                   )}
                    {confirmRestoreDefaults ? (
                      <div className="flex items-center gap-1.5 bg-amber-950/80 border border-amber-500/40 p-1.5 rounded-xl animate-in fade-in duration-200">
                        <span className="text-[9px] font-black text-amber-300 uppercase tracking-wider px-1">Restaurar Padrões?</span>
@@ -2817,7 +2983,7 @@ export default function App() {
                   </div>
                   <div>
                     <span className="text-[9px] text-white/40 uppercase font-mono tracking-wider block">Total Estratégias</span>
-                    <div className="text-base font-black text-white">{totalCount} <span className="text-[10px] font-normal text-white/40">registas</span></div>
+                    <div className="text-base font-black text-white tabular-nums">{totalCount} <span className="text-[10px] font-normal text-white/40">registradas</span></div>
                   </div>
                 </div>
 
@@ -2849,10 +3015,296 @@ export default function App() {
                   </div>
                   <div>
                     <span className="text-[9px] text-white/40 uppercase font-mono tracking-wider block">Assertividade Média</span>
-                    <div className="text-base font-black text-[#c6a34f]">{avgWinRate}%</div>
+                    <div className="text-base font-black text-[#c6a34f] tabular-nums">
+                      {avgWinRate}%{' '}
+                      <span className="text-[10px] font-normal text-white/40">
+                        ({testedEvaluatedStrategies.length} testadas)
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
+
+              {/* MONITOR IA ADAPTATIVA (2–6 RODADAS · PLAYER / BANKER / TIE 8:1) */}
+              {(() => {
+                const testedAdaptive = adaptiveItems.filter(i => i.totalEntries > 0);
+                const adaptiveAvgWinRate = testedAdaptive.length > 0
+                  ? (testedAdaptive.reduce((acc, curr) => acc + curr.winRate, 0) / testedAdaptive.length).toFixed(1)
+                  : '0.0';
+                const topAdaptiveWinRate = testedAdaptive.length > 0
+                  ? Math.max(...testedAdaptive.map(i => i.winRate))
+                  : 0;
+                const playerAdaptiveCount = adaptiveItems.filter(i => String(i.strat.rules?.predictedEntry || '').toUpperCase() === 'PLAYER').length;
+                const bankerAdaptiveCount = adaptiveItems.filter(i => String(i.strat.rules?.predictedEntry || '').toUpperCase() === 'BANKER').length;
+                const tieAdaptiveCount = adaptiveItems.filter(i => String(i.strat.rules?.predictedEntry || '').toUpperCase() === 'TIE').length;
+
+                const activeHistoryCount = (filteredHistory && filteredHistory.length > 0)
+                  ? filteredHistory.length
+                  : (backtestHistoryBaccarat?.length || 0);
+                const activeSensitivityProfile = resolveAdaptiveSensitivityProfile(
+                  adaptiveSensitivity,
+                  activeHistoryCount,
+                  bankroll.management?.sniperModeEnabled === true,
+                  minStrategyWinRate
+                );
+
+                const handleRunAdaptiveScanNow = (overrideSensitivity?: AdaptiveSensitivity) => {
+                  const latestState = useAppStore.getState();
+                  const effectiveSens = overrideSensitivity ?? (latestState.settings?.adaptiveSensitivity ?? adaptiveSensitivity);
+                  const sourceHist = (filteredHistory && filteredHistory.length >= 6)
+                    ? filteredHistory
+                    : (latestState.backtestHistoryBaccarat || latestState.historyBaccarat || []);
+                  if (!sourceHist || sourceHist.length < 6) {
+                    if (!overrideSensitivity) {
+                      setAdaptiveLogs(prev => [{
+                        id: `log-scan-empty-${Date.now()}`,
+                        timestamp: Date.now(),
+                        strategyId: 'adaptive-scan',
+                        strategyName: 'Varredura IA (2–6 Rodadas)',
+                        type: 'calibration' as const,
+                        description: 'Registre ou gere pelo menos 6 rodadas no histórico para a IA detectar padrões emergentes em Player, Banker e Tie.',
+                        oldWinRate: 0,
+                        newWinRate: 0
+                      }, ...prev].slice(0, 50));
+                    }
+                    return;
+                  }
+
+                  const freshList = latestState.strategiesBaccarat || strategies;
+                  const deletedIds = latestState.deletedSystemStrategyIds || [];
+                  const res = dynamicStrategyEngine.analyzeAndGenerateStrategies(
+                    sourceHist.slice(0, 300),
+                    freshList,
+                    currentGameType,
+                    bankroll.management,
+                    minStrategyWinRate,
+                    effectiveSens
+                  );
+
+                  const updates: Array<{ id: string; update: Partial<Strategy> }> = [];
+                  res.newStrategies.forEach(ns => {
+                    if (deletedIds.includes(ns.id)) return;
+                    if (freshList.some(s => s.id === ns.id)) {
+                      updates.push({
+                        id: ns.id,
+                        update: { name: ns.name, rules: ns.rules, performance: ns.performance }
+                      });
+                    } else {
+                      addStrategy(ns);
+                    }
+                  });
+                  if (updates.length > 0) {
+                    useAppStore.getState().bulkUpdateStrategies(updates);
+                  }
+                  const addedCount = res.newStrategies.filter(ns => !deletedIds.includes(ns.id) && !freshList.some(s => s.id === ns.id)).length;
+                  const totalActiveAdaptive = adaptiveItems.length + addedCount;
+                  const profLabel = res.appliedSensitivityProfile?.summaryLabel || activeSensitivityProfile.summaryLabel;
+                  const scanLogs = res.logs.length > 0
+                    ? res.logs
+                    : [{
+                        id: `log-scan-sync-${Date.now()}`,
+                        timestamp: Date.now(),
+                        strategyId: 'adaptive-scan',
+                        strategyName: 'IA Adaptativa (2–6 Rodadas)',
+                        type: 'calibration' as const,
+                        description: `Varredura [${profLabel}] em ${sourceHist.slice(0, 300).length} rodadas · ${totalActiveAdaptive} padrões IA ativos (P/B/T) ordenados por assertividade e lucro (${addedCount} novos).`,
+                        oldWinRate: Number(adaptiveAvgWinRate),
+                        newWinRate: Number(adaptiveAvgWinRate)
+                      }];
+                  setAdaptiveLogs(prev => [...scanLogs, ...prev].slice(0, 50));
+                };
+
+                const sensitivityOptions: Array<{
+                  id: AdaptiveSensitivity;
+                  label: string;
+                  hint: string;
+                }> = [
+                  {
+                    id: 'auto',
+                    label: 'Auto',
+                    hint: 'Prioriza automaticamente o maior número de estratégias com alta assertividade e lucro líquido positivo (ROI > 0%).'
+                  },
+                  {
+                    id: 'low',
+                    label: 'Baixa',
+                    hint: 'Conservadora: exige amostragem mais densa, assertividade ≥ 72% e ROI mínimo de +15%.'
+                  },
+                  {
+                    id: 'medium',
+                    label: 'Média',
+                    hint: 'Equilibrada: balanço entre ritmo de descoberta, assertividade (≥ 62–66%) e ROI mínimo de +6%.'
+                  },
+                  {
+                    id: 'high',
+                    label: 'Alta',
+                    hint: 'Agressiva: cria mais estratégias rapidamente a partir de novas rodadas sempre mantendo ROI positivo (> +1%).'
+                  }
+                ];
+                const activeSensitivityMeta = sensitivityOptions.find(o => o.id === adaptiveSensitivity) || sensitivityOptions[0];
+
+                const handleSelectAdaptiveSensitivity = (nextSens: AdaptiveSensitivity) => {
+                  updateSettings({ adaptiveSensitivity: nextSens });
+                  handleRunAdaptiveScanNow(nextSens);
+                };
+
+                return (
+                  <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-br from-purple-950/25 via-[#111111] to-black/70 border border-purple-500/25 space-y-4">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/10 pb-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="p-1.5 rounded-lg bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                            <Sparkles size={14} />
+                          </span>
+                          <h3 className="text-xs sm:text-sm font-black uppercase tracking-widest text-purple-200">
+                            IA Adaptativa Contínua (2 a 6 Rodadas · Player / Banker / Tie 8:1)
+                          </h3>
+                          <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border ${
+                            isAdaptiveIAEnabled
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                              : 'bg-zinc-800 text-zinc-400 border-white/10'
+                          }`}>
+                            {isAdaptiveIAEnabled ? 'Detecção Ativa' : 'Pausada'}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-white/55">
+                          Varre continuamente sequências emergentes de 2 a 6 rodadas para Player (1:1), Banker (0,95:1) e Tie (Tier 8:1), criando estratégias lucrativas e ordenando pela maior assertividade.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setIsAdaptiveIAEnabled(!isAdaptiveIAEnabled)}
+                          className={`px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider border transition-all cursor-pointer ${
+                            isAdaptiveIAEnabled
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                              : 'bg-white/5 text-white/60 border-white/10 hover:text-white'
+                          }`}
+                        >
+                          {isAdaptiveIAEnabled ? 'IA Ligada' : 'Ligar IA'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRunAdaptiveScanNow()}
+                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-[10px] uppercase tracking-wider shadow-md shadow-purple-500/20 transition-all cursor-pointer"
+                        >
+                          <RefreshCw size={12} />
+                          Analisar Padrões Agora
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* SELETOR DE SENSIBILIDADE DA IA ADAPTATIVA */}
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-3 rounded-2xl bg-black/50 border border-purple-500/20">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[10px] font-black uppercase tracking-wider text-purple-200">
+                            Sensibilidade de Criação
+                          </span>
+                          <span className="text-[10px] font-mono text-[#c6a34f]">
+                            {activeSensitivityProfile.summaryLabel}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-white/60 leading-relaxed">
+                          {activeSensitivityMeta.hint}
+                        </p>
+                      </div>
+
+                      <div
+                        role="group"
+                        aria-label="Sensibilidade da IA Adaptativa"
+                        className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#0b0b0d] border border-white/10 shrink-0 self-start md:self-center"
+                      >
+                        {sensitivityOptions.map(opt => {
+                          const isSelected = adaptiveSensitivity === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={isSelected}
+                              onClick={() => handleSelectAdaptiveSensitivity(opt.id)}
+                              className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${
+                                isSelected
+                                  ? opt.id === 'auto'
+                                    ? 'bg-gradient-to-r from-[#c6a34f] to-amber-500 text-black shadow-md shadow-[#c6a34f]/25'
+                                    : 'bg-purple-600 text-white shadow-md shadow-purple-500/25'
+                                  : 'text-white/60 hover:text-white hover:bg-white/5'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div className="p-3 rounded-2xl bg-black/45 border border-purple-500/15">
+                        <span className="text-[9px] text-purple-200/60 uppercase font-mono block">Média Win Rate IA</span>
+                        <div className="text-base font-black text-purple-300 tabular-nums mt-0.5">
+                          {adaptiveAvgWinRate}%{' '}
+                          <span className="text-[10px] font-normal text-white/40">({testedAdaptive.length} IA)</span>
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-2xl bg-black/45 border border-white/5">
+                        <span className="text-[9px] text-white/45 uppercase font-mono block">Topo do Ranking</span>
+                        <div className="text-base font-black text-[#c6a34f] tabular-nums mt-0.5">
+                          {topAdaptiveWinRate}%{' '}
+                          <span className="text-[10px] font-normal text-white/40">máx. win rate</span>
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-2xl bg-black/45 border border-white/5">
+                        <span className="text-[9px] text-white/45 uppercase font-mono block">Alvos Player / Banker</span>
+                        <div className="text-xs font-black text-white tabular-nums mt-1 flex items-center gap-2">
+                          <span className="text-blue-400">Player: {playerAdaptiveCount}</span>
+                          <span className="text-white/25">|</span>
+                          <span className="text-red-400">Banker: {bankerAdaptiveCount}</span>
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-2xl bg-black/45 border border-white/5">
+                        <span className="text-[9px] text-white/45 uppercase font-mono block">Alvos Tie (Tier 8:1)</span>
+                        <div className="text-xs font-black text-emerald-400 tabular-nums mt-1">
+                          Tie (8:1): {tieAdaptiveCount} <span className="text-[10px] font-normal text-white/40">estratégias</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {adaptiveLogs.length > 0 && (
+                      <div className="bg-black/40 border border-white/5 rounded-2xl p-3 space-y-2">
+                        <div className="flex items-center justify-between text-[10px] uppercase font-bold tracking-wider text-white/55">
+                          <span>Histórico Recente de Descobertas &amp; Recalibrações da IA</span>
+                          <button
+                            type="button"
+                            onClick={() => setAdaptiveLogs([])}
+                            className="text-[9px] text-white/40 hover:text-white cursor-pointer"
+                          >
+                            Limpar Log
+                          </button>
+                        </div>
+                        <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                          {adaptiveLogs.slice(0, 8).map(log => (
+                            <div key={log.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[10px] bg-white/[0.02] border border-white/5 rounded-xl px-2.5 py-1.5">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase shrink-0 ${
+                                  log.type === 'creation'
+                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
+                                    : 'bg-purple-500/15 text-purple-300 border border-purple-500/25'
+                                }`}>
+                                  {log.type === 'creation' ? 'Novo Padrão' : 'Recalibração'}
+                                </span>
+                                <span className="text-white/80 break-words leading-relaxed">{log.description}</span>
+                              </div>
+                              <span className="font-mono text-[9px] text-[#c6a34f] shrink-0">
+                                {new Date(log.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* CATEGORY SUB-TABS & SEARCH / FILTER CONTROLS */}
               <div className="space-y-3">
@@ -2927,7 +3379,7 @@ export default function App() {
                       }`}
                     >
                       <Award size={12} />
-                      <span>Elite ({">"}64%)</span>
+                      <span>Elite (≥{minStrategyWinRate}%)</span>
                       <span className={`px-1.5 py-0.2 rounded-md text-[9px] ${strategyCategoryTab === 'elite' ? 'bg-black/30 text-amber-200 font-black' : 'bg-white/10 text-white/60'}`}>
                         {eliteItems.length}
                       </span>
@@ -2992,6 +3444,66 @@ export default function App() {
                       </button>
                     </div>
 
+                    {/* Win Rate Threshold Selector (- / + e Setas) */}
+                    <div
+                      className="flex items-center bg-black/50 border border-white/10 rounded-xl p-0.5 gap-0.5"
+                      title="Win rate mínimo (%) para filtrar estratégias de Elite e validar entradas/sinais"
+                    >
+                      <span className="text-[9px] font-bold uppercase tracking-wider text-[#c6a34f] pl-2 pr-1 whitespace-nowrap">
+                        Win Rate
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => adjustStrategyMinWinRate(minStrategyWinRate - 1)}
+                        disabled={minStrategyWinRate <= 0}
+                        className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 disabled:opacity-30 disabled:cursor-not-allowed text-white/80 hover:text-white transition-all cursor-pointer"
+                        title="Diminuir Win Rate (-1%)"
+                        aria-label="Diminuir Win Rate mínimo"
+                      >
+                        <Minus size={11} />
+                      </button>
+                      <div className="flex items-center bg-black/60 border border-white/10 rounded-lg px-1.5 py-0.5 focus-within:border-[#c6a34f]/60">
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={1}
+                          value={winRateInput}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setWinRateInput(raw);
+                            if (raw === '') return;
+                            const parsed = Number(raw);
+                            if (Number.isFinite(parsed)) {
+                              const clamped = Math.max(0, Math.min(100, Math.round(parsed)));
+                              updateSettings({ strategyMinWinRate: clamped });
+                            }
+                          }}
+                          onBlur={() => {
+                            const parsed = Number(winRateInput);
+                            if (winRateInput === '' || !Number.isFinite(parsed)) {
+                              setWinRateInput(String(minStrategyWinRate));
+                            } else {
+                              adjustStrategyMinWinRate(parsed);
+                            }
+                          }}
+                          aria-label="Porcentagem mínima de Win Rate"
+                          className="w-8 bg-transparent text-center text-[10px] font-black font-mono text-[#c6a34f] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        />
+                        <span className="text-[9px] font-bold text-white/50 select-none">%</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => adjustStrategyMinWinRate(minStrategyWinRate + 1)}
+                        disabled={minStrategyWinRate >= 100}
+                        className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 disabled:opacity-30 disabled:cursor-not-allowed text-white/80 hover:text-white transition-all cursor-pointer"
+                        title="Aumentar Win Rate (+1%)"
+                        aria-label="Aumentar Win Rate mínimo"
+                      >
+                        <Plus size={11} />
+                      </button>
+                    </div>
+
                     {/* View Mode Toggle */}
                     <div className="flex items-center bg-black/50 border border-white/10 rounded-xl p-0.5">
                       <button
@@ -3026,7 +3538,7 @@ export default function App() {
                         </div>
                         <div>
                            <h3 className="text-xs font-black text-[#c6a34f] uppercase tracking-widest flex items-center gap-2">
-                             Estratégias de Elite ({">"}64% Win Rate)
+                             Estratégias de Elite (≥{minStrategyWinRate}% Win Rate)
                            </h3>
                            <p className="text-[9px] text-white/40 uppercase tracking-widest font-mono">Confluências com maior probabilidade identificadas pelo backtest em tempo real</p>
                         </div>
@@ -3039,16 +3551,16 @@ export default function App() {
                    {eliteItems.length === 0 ? (
                       <div className="p-5 bg-black/40 rounded-2xl text-center border border-white/5 relative z-10">
                           <p className="text-xs text-white/50 italic leading-relaxed">
-                            Nenhum padrão ultrapassou os 64% de win-rate na amostragem em tempo real ainda.<br/>
+                            Nenhum padrão atingiu os {minStrategyWinRate}% de win-rate na amostragem em tempo real ainda.<br/>
                             Alimente o simulador com mais jogadas reais (mínimo recomendado: 210) para recalibrar o ranking.
                           </p>
                       </div>
                    ) : (
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 relative z-10">
                           {eliteItems.slice(0, 3).map((item, idx) => (
-                             <div key={item.strat.id} className="p-3.5 rounded-2xl bg-black/60 border border-[#c6a34f]/25 hover:border-[#c6a34f]/60 transition-all duration-300 flex justify-between items-center gap-3">
-                                <div className="space-y-1 min-w-0 flex-1">
-                                   <div className="flex items-center gap-1.5">
+                             <div key={item.strat.id} className="p-3.5 rounded-2xl bg-black/60 border border-[#c6a34f]/25 hover:border-[#c6a34f]/60 transition-all duration-300 flex flex-col justify-between gap-2.5">
+                                <div className="flex items-start justify-between gap-2">
+                                   <div className="flex items-center gap-1.5 flex-wrap">
                                       <span className="px-1.5 py-0.5 rounded bg-[#c6a34f]/20 text-[#c6a34f] text-[8px] font-bold uppercase tracking-wider">Top {idx + 1}</span>
                                       {item.strat.isSystem && (
                                         <span className="px-1 py-0.5 rounded bg-blue-500/20 text-blue-400 text-[7px] font-bold uppercase tracking-wider">Sistema</span>
@@ -3057,59 +3569,58 @@ export default function App() {
                                         <span className="px-1 py-0.5 rounded bg-purple-500/20 text-purple-400 text-[7px] font-bold uppercase tracking-wider">IA</span>
                                       )}
                                    </div>
-                                   <h4 className="text-xs font-bold text-white truncate">{item.strat.name}</h4>
-                                   <div className="flex items-center gap-2 text-[8px] text-white/40 uppercase font-mono">
-                                     <span>Amostras: {item.totalEntries} ({item.wins}W - {item.losses}L)</span>
-                                     <span>•</span>
-                                     <span className="text-green-400">ROI: +{item.roi.toFixed(1)}%</span>
+                                   <div className="flex items-center gap-2 shrink-0">
+                                      <div className="text-right">
+                                         <div className="text-base font-black text-[#c6a34f] font-mono tabular-nums leading-none">
+                                            {item.winRate.toFixed(1)}%
+                                         </div>
+                                      </div>
+                                      {deletingStrategyId === item.strat.id ? (
+                                        <div className="flex items-center gap-1 bg-red-950/90 border border-red-500/50 p-1 rounded-lg animate-in fade-in duration-200" onClick={(e) => e.stopPropagation()}>
+                                          <button 
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              deleteStrategy(item.strat.id);
+                                              setDeletingStrategyId(null);
+                                            }}
+                                            className="px-1.5 py-0.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded text-[8px] uppercase cursor-pointer"
+                                          >
+                                            Sim
+                                          </button>
+                                          <button 
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setDeletingStrategyId(null);
+                                            }}
+                                            className="px-1.5 py-0.5 bg-white/10 hover:bg-white/20 text-white font-bold rounded text-[8px] uppercase cursor-pointer"
+                                          >
+                                            Não
+                                          </button>
+                                        </div>
+                                      ) : ['system-roulette-racetrack', 'system-roulette-tpa84', 'system-roulette-angel84'].includes(item.strat.id) ? (
+                                          <div className="p-1 rounded-lg bg-[#c6a34f]/10 border border-[#c6a34f]/20 text-[#c6a34f]" title="Diretriz Protegida (Exclusão Desabilitada)">
+                                            <ShieldCheck size={11} className="text-[#c6a34f]" />
+                                          </div>
+                                        ) : (
+                                          <button 
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setDeletingStrategyId(item.strat.id);
+                                            }}
+                                            className="p-1 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 hover:text-red-200 hover:bg-red-500/30 transition-all cursor-pointer"
+                                            title="Apagar Estratégia"
+                                          >
+                                            <Trash2 size={11} />
+                                          </button>
+                                        )}
                                    </div>
                                 </div>
-                                <div className="flex items-center gap-3 shrink-0">
-                                   <div className="text-right">
-                                      <div className="text-lg font-black text-[#c6a34f] font-mono leading-none mb-0.5">
-                                         {item.winRate.toFixed(1)}%
-                                      </div>
-                                      <span className="text-[7px] text-green-400 font-bold uppercase tracking-widest block">Alta Assertividade</span>
-                                   </div>
-
-                                   {deletingStrategyId === item.strat.id ? (
-                                     <div className="flex items-center gap-1 bg-red-950/90 border border-red-500/50 p-1 rounded-lg animate-in fade-in duration-200" onClick={(e) => e.stopPropagation()}>
-                                       <button 
-                                         onClick={(e) => {
-                                           e.stopPropagation();
-                                           deleteStrategy(item.strat.id);
-                                           setDeletingStrategyId(null);
-                                         }}
-                                         className="px-1.5 py-0.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded text-[8px] uppercase cursor-pointer"
-                                       >
-                                         Sim
-                                       </button>
-                                       <button 
-                                         onClick={(e) => {
-                                           e.stopPropagation();
-                                           setDeletingStrategyId(null);
-                                         }}
-                                         className="px-1.5 py-0.5 bg-white/10 hover:bg-white/20 text-white font-bold rounded text-[8px] uppercase cursor-pointer"
-                                       >
-                                         Não
-                                       </button>
-                                     </div>
-                                   ) : ['system-roulette-racetrack', 'system-roulette-tpa84', 'system-roulette-angel84'].includes(item.strat.id) ? (
-                                       <div className="p-1.5 rounded-lg bg-[#c6a34f]/10 border border-[#c6a34f]/20 text-[#c6a34f]" title="Diretriz Protegida (Exclusão Desabilitada)">
-                                         <ShieldCheck size={12} className="text-[#c6a34f]" />
-                                       </div>
-                                    ) : (
-                                       <button 
-                                         onClick={(e) => {
-                                           e.stopPropagation();
-                                           setDeletingStrategyId(item.strat.id);
-                                         }}
-                                         className="p-1.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 hover:text-red-200 hover:bg-red-500/30 transition-all cursor-pointer"
-                                         title="Apagar Estratégia"
-                                       >
-                                         <Trash2 size={12} />
-                                       </button>
-                                    )}
+                                <h4 className="text-xs font-bold text-white leading-snug break-words">{item.strat.name}</h4>
+                                <div className="flex items-center justify-between gap-2 text-[9px] text-white/45 uppercase font-mono tabular-nums pt-1 border-t border-white/5">
+                                  <span>{item.totalEntries} amostras ({item.wins}W - {item.losses}L)</span>
+                                  <span className={(Math.abs(item.roi) < 0.05 ? 0 : item.roi) >= 0 ? 'text-green-400 font-bold' : 'text-red-400 font-bold'}>
+                                    ROI: {(Math.abs(item.roi) < 0.05 ? 0 : item.roi) >= 0 ? '+' : ''}{(Math.abs(item.roi) < 0.05 ? 0 : item.roi).toFixed(1)}%
+                                  </span>
                                 </div>
                              </div>
                           ))}
@@ -3154,7 +3665,7 @@ export default function App() {
                    /* DENSE LIST VIEW MODE */
                    <div className="bg-[#111111] border border-white/10 rounded-2xl overflow-hidden divide-y divide-white/5">
                      {finalDisplayList.map((item) => {
-                       const isElite = item.winRate >= 64;
+                       const isElite = item.winRate >= minStrategyWinRate;
                        const isAdaptive = item.strat.id.startsWith('adaptive-');
                        const hasSignal = activeSignals.some(s => s.strategyId === item.strat.id);
                        const isSelectedExplanation = selectedStrategyIdForExplanation === item.strat.id;
@@ -3225,7 +3736,7 @@ export default function App() {
                              <div className="flex items-center gap-4 shrink-0">
                                <div className="text-right font-mono">
                                  <div className="text-xs font-black text-[#c6a34f]">{item.winRate.toFixed(1)}%</div>
-                                 <div className="text-[8px] text-white/40 uppercase">{item.totalEntries} entradas ({item.wins}W - {item.losses}L) | ROI: {item.roi.toFixed(1)}%</div>
+                                 <div className="text-[8px] text-white/40 uppercase">{item.totalEntries} entradas ({item.wins}W - {item.losses}L) | ROI: {(Math.abs(item.roi) < 0.05 ? 0 : item.roi).toFixed(1)}%</div>
                                </div>
 
                                <div className="flex items-center gap-1.5">
@@ -3337,7 +3848,7 @@ export default function App() {
                    /* STANDARD GRID VIEW MODE */
                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
                       {finalDisplayList.map((item) => {
-                        const isElite = item.winRate >= 64;
+                        const isElite = item.winRate >= minStrategyWinRate;
                         const isAdaptive = item.strat.id.startsWith('adaptive-');
                         const hasSignal = activeSignals.some(s => s.strategyId === item.strat.id);
                         const explanation = getStrategyExplanation(item.strat);
@@ -3425,7 +3936,7 @@ export default function App() {
                                <div className="pr-28">
                                  <h4 className="text-sm font-bold text-white mb-1.5 flex items-center gap-1.5 flex-wrap">
                                     <span>{item.strat.name}</span>
-                                    {isElite && <span className="text-[#c6a34f] text-xs" title="Assertividade superior a 64%">★</span>}
+                                    {isElite && <span className="text-[#c6a34f] text-xs" title={`Assertividade igual ou superior a ${minStrategyWinRate}%`}>★</span>}
                                     {isAdaptive && (
                                       <span className="bg-purple-600/20 border border-purple-500/30 text-purple-300 text-[7px] px-1.5 py-0.5 rounded font-black tracking-widest uppercase animate-pulse">
                                         🤖 IA Adaptativa
@@ -3484,7 +3995,7 @@ export default function App() {
                                        {item.winRate.toFixed(1)}%
                                      </div>
                                      <div className="text-[8px] text-white/40 uppercase font-mono">
-                                       Total: {item.totalEntries} amostras ({item.wins}W - {item.losses}L) | ROI: <span className={item.roi >= 0 ? 'text-green-400 font-bold' : 'text-red-400 font-bold'}>{item.roi.toFixed(1)}%</span>
+                                       Total: {item.totalEntries} amostras ({item.wins}W - {item.losses}L) | ROI: <span className={(Math.abs(item.roi) < 0.05 ? 0 : item.roi) >= 0 ? 'text-green-400 font-bold' : 'text-red-400 font-bold'}>{(Math.abs(item.roi) < 0.05 ? 0 : item.roi).toFixed(1)}%</span>
                                      </div>
                                   </div>
                                   
@@ -3843,7 +4354,7 @@ export default function App() {
                       bankroll={bankroll}
                       history={filteredHistory}
                       onBankrollChange={(update) => updateBankroll(update, currentGameType)}
-                      positionCount={getPositionCountForSignal(activeSignals[0])}
+                      positionCount={getPositionCountForSignal(activeSignals[0], currentGameType)}
                       onChange={(update) => updateBankroll({ 
                         management: { 
                           ...bankroll.management,

@@ -1,10 +1,12 @@
 import React from 'react';
 import { GameType, GameResult, ManagementConfig, ManagementMode, RiskProfile } from '../types';
-import { getDynamicBetAndState } from '../engines/progressionEngine';
+import { getDynamicBetAndState, getProtectionUnitsForConfig, safeRoundMoney } from '../engines/progressionEngine';
 import { Sparkles, ArrowRight, Shield, ShieldAlert, Undo2, RefreshCw, Check, ChevronLeft, ChevronRight } from 'lucide-react';
 import BaccaratRoadmaps from './BaccaratRoadmaps';
 import { useTranslation } from '../locales/translations';
 import { useAppStore } from '../store/useAppStore';
+
+export type BaccaratManualTarget = 'AUTO' | 'PLAYER' | 'BANKER' | 'TIE' | 'RECORD_ONLY';
 
 interface OtherGameInputProps {
   gameType: GameType;
@@ -15,6 +17,10 @@ interface OtherGameInputProps {
   config: ManagementConfig;
   activeSignal?: any;
   isAutoPaused?: boolean;
+  manualTarget?: BaccaratManualTarget;
+  onManualTargetChange?: (target: BaccaratManualTarget) => void;
+  effectiveTarget?: 'PLAYER' | 'BANKER' | 'TIE' | null;
+  isRecoveryContinuation?: boolean;
 }
 
 const OtherGameInput: React.FC<OtherGameInputProps> = ({ 
@@ -25,7 +31,11 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
   onReset,
   config,
   activeSignal,
-  isAutoPaused = false
+  isAutoPaused = false,
+  manualTarget = 'AUTO',
+  onManualTargetChange,
+  effectiveTarget = null,
+  isRecoveryContinuation = false
 }) => {
   const { tEntry } = useTranslation();
   const beadScrollRef = React.useRef<HTMLDivElement>(null);
@@ -53,12 +63,20 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
 
   const options = getOptions();
 
-  // Dynamic progression calculations for Baccarat (positionCount is 1)
-  const currentState = getDynamicBetAndState(history, config, 1);
-  const currentBet = currentState.currentBetSize;
-  const initialBet = config.initialBet || 1.0;
+  const resolvedEntry = effectiveTarget || (activeSignal?.entry ? String(activeSignal.entry) : '');
+  const hasActiveBetTarget = Boolean(resolvedEntry);
 
-  // Let's calculate simulated next steps in line
+  // Resolve payout ratio for active Baccarat target (Banker = 0.95, Tie = 8, Player = 1)
+  const signalEntryLower = resolvedEntry.toLowerCase();
+  const activePayoutRatio = signalEntryLower.includes('banker') || signalEntryLower === 'b' || signalEntryLower.includes('banca')
+    ? 0.95
+    : (signalEntryLower.includes('tie') || signalEntryLower === 't' || signalEntryLower === 'tier' || signalEntryLower.includes('empate') ? 8 : 1);
+
+  // Dynamic progression calculations for Baccarat (positionCount is 1)
+  const currentState = getDynamicBetAndState(history, config, 1, undefined, activePayoutRatio);
+  const currentBet = currentState.currentBetSize;
+  const initialBet = safeRoundMoney(config.minChip || config.initialBet || 1.0);
+
   // Simulate WIN
   const simulatedWinHistory: GameResult[] = [
     {
@@ -72,7 +90,7 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
     },
     ...history
   ];
-  const nextBetOnWin = getDynamicBetAndState(simulatedWinHistory, config, 1).currentBetSize;
+  const nextBetOnWin = getDynamicBetAndState(simulatedWinHistory, config, 1, undefined, activePayoutRatio).currentBetSize;
 
   // Simulate LOSS
   const simulatedLossHistory: GameResult[] = [
@@ -87,7 +105,7 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
     },
     ...history
   ];
-  const nextBetOnLoss = getDynamicBetAndState(simulatedLossHistory, config, 1).currentBetSize;
+  const nextBetOnLoss = getDynamicBetAndState(simulatedLossHistory, config, 1, undefined, activePayoutRatio).currentBetSize;
 
   const getRiskLabel = (profile: RiskProfile) => {
     switch (profile) {
@@ -106,19 +124,27 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
       case ManagementMode.DUTCH: return 'Holandês';
       case ManagementMode.PADOVAN: return 'Padovan';
       case ManagementMode.SOROS: return 'Soros';
+      case ManagementMode.REVERSE_MARTINGALE: return 'Martingale Reverso';
+      case ManagementMode.SYSTEM_1326: return 'Sistema 1-3-2-6';
+      case ManagementMode.OSCARS_GRIND: return "Oscar's Grind";
+      case ManagementMode.LABOUCHERE: return 'Labouchere';
+      case ManagementMode.KELLY_CRITERION: return 'Critério de Kelly';
       case ManagementMode.FIBONACCI: return 'Fibonacci';
       case ManagementMode.CYCLIC: return 'Cíclico';
       case ManagementMode.FIXED: return 'Mão Fixa';
       case ManagementMode.SISTEMA_2_GANHOS: return 'Sistema 2 Ganhos';
       case ManagementMode.SISTEMA_2U_REC1: return 'Sistema +2U / -1U';
-      case ManagementMode.D_ALEMBERT: return 'D\'Alembert';
+      case ManagementMode.D_ALEMBERT: return "D'Alembert";
       case ManagementMode.NIVEL_FIXO_RECUPERACAO: return 'NFR84';
       default: return 'Gestão de Mão';
     }
   };
 
-  // Cover tie protection (Baccarat specific)
-  const tieCoverAmount = config.coverTie ? Math.max(1, Math.round(currentBet * 0.1)) : 0;
+  // Cover tie protection (Baccarat specific) aligned with unitsTier setting
+  const tieCoverUnits = getProtectionUnitsForConfig(config, gameType === GameType.BACCARAT);
+  const tieCoverAmount = tieCoverUnits > 0
+    ? Number((tieCoverUnits * currentBet).toFixed(2))
+    : 0;
 
   const renderBaccaratGrid = () => {
     const chronoHistory = [...history].reverse();
@@ -160,31 +186,50 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
       {/* Dynamic Grid for Baccarat */}
       {gameType === GameType.BACCARAT && renderBaccaratGrid()}
 
-      {/* ACTIVE RECOMMENDATION ALERT */}
-      {activeSignal ? (
-        <div className="bg-[#c6a34f]/5 border border-[#c6a34f]/30 rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-4">
+      {/* ACTIVE RECOMMENDATION / OPERATION TARGET ALERT */}
+      {hasActiveBetTarget ? (
+        <div className={`border rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-4 ${
+          currentState.currentLevel > 0
+            ? 'bg-red-500/5 border-red-500/35'
+            : 'bg-[#c6a34f]/5 border-[#c6a34f]/30'
+        }`}>
           <div className="flex items-center gap-3 self-start sm:self-center">
-            <div className="w-10 h-10 rounded-xl bg-[#c6a34f]/10 flex items-center justify-center text-[#c6a34f] shrink-0">
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              currentState.currentLevel > 0
+                ? 'bg-red-500/15 text-red-400'
+                : 'bg-[#c6a34f]/10 text-[#c6a34f]'
+            }`}>
               <Sparkles size={18} />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-1.5 leading-none mb-1">
-                <p className="text-[10px] text-white/40 uppercase font-black tracking-widest">
-                  {currentState.currentLevel > 0 ? `MODO RECUPERAÇÃO` : 'SINAL CONFIRMADO - ENTRADA ATIVA'}
+                <p className="text-[10px] text-white/45 uppercase font-black tracking-widest">
+                  {currentState.currentLevel > 0
+                    ? `MODO RECUPERAÇÃO (${getModeLabel(config.mode)})`
+                    : (activeSignal && manualTarget === 'AUTO' ? 'SINAL CONFIRMADO - ENTRADA ATIVA' : `ALVO MANUAL ATIVO (${getModeLabel(config.mode)})`)}
                 </p>
                 {currentState.currentLevel > 0 && (
-                  <span className="bg-red-500/20 text-red-400 text-[8px] px-1.5 py-0.5 rounded font-black tracking-widest uppercase border border-red-500/30 animate-pulse">
+                  <span className="bg-red-500/20 text-red-400 text-[9px] px-1.5 py-0.5 rounded font-black tracking-widest uppercase border border-red-500/30 animate-pulse">
                     GALE G{currentState.currentLevel}
+                  </span>
+                )}
+                {isRecoveryContinuation && (
+                  <span className="bg-amber-500/15 text-amber-300 text-[9px] px-1.5 py-0.5 rounded font-black tracking-wider uppercase border border-amber-500/30">
+                    Continuidade de Ciclo
                   </span>
                 )}
               </div>
               <h5 className="text-sm font-black text-white uppercase tracking-wide mt-0.5">
-                {activeSignal.patternName}
+                {activeSignal && manualTarget === 'AUTO'
+                  ? activeSignal.patternName
+                  : isRecoveryContinuation
+                    ? `Recuperação Automática em ${resolvedEntry}`
+                    : `Operação Direta no Alvo ${resolvedEntry}`}
               </h5>
               <p className="text-xs md:text-[13px] text-zinc-300 mt-1 font-medium">
                 {currentState.currentLevel === 0 ? (
                   <>
-                    Entrada G0: Entrada Inicial: Apostar{' '}
+                    Entrada G0: Apostar{' '}
                     <strong className="text-[#c6a34f] font-mono font-black text-base">R$ {currentBet.toFixed(2)}</strong> na casa:{' '}
                   </>
                 ) : (
@@ -193,14 +238,20 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
                     <strong className="text-[#c6a34f] font-mono font-black text-base">R$ {currentBet.toFixed(2)}</strong> na casa:{' '}
                   </>
                 )}
-                <strong className="text-white uppercase underline decoration-amber-500/40 font-black">{tEntry(activeSignal.entry)}</strong>
+                <strong className="text-white uppercase underline decoration-amber-500/40 font-black">{tEntry(resolvedEntry)}</strong>
               </p>
             </div>
           </div>
 
           <div className="px-4 py-2 rounded-xl bg-black/60 border border-white/5 text-center font-bold self-stretch sm:self-auto flex sm:flex-col justify-between items-center sm:justify-center">
-            <span className="text-[10px] text-zinc-400 font-black uppercase tracking-wider block leading-none mb-1">Confiabilidade</span>
-            <span className="text-lg font-mono font-black text-emerald-400">{activeSignal.confidence}%</span>
+            <span className="text-[10px] text-zinc-400 font-black uppercase tracking-wider block leading-none mb-1">
+              {activeSignal && manualTarget === 'AUTO' ? 'Confiabilidade' : 'Nível / Gestão'}
+            </span>
+            <span className="text-lg font-mono font-black text-emerald-400">
+              {activeSignal && manualTarget === 'AUTO'
+                ? `${activeSignal.confidence}%`
+                : `G${currentState.currentLevel}`}
+            </span>
           </div>
         </div>
       ) : (
@@ -209,28 +260,65 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
             <ShieldAlert size={16} />
           </div>
           <p className="text-xs text-zinc-400 font-medium">
-            Aguardando padrão confluente do analisador. O teclado de registro manual de rodadas abaixo atualizará sua sequência de gestão.
+            {manualTarget === 'RECORD_ONLY'
+              ? 'Modo "Só Registrar" ativo: as rodadas clicadas alimentam apenas o histórico e os padrões, sem alterar a banca ou progressão.'
+              : 'Aguardando padrão confluente da IA. Para apostar e dobrar a gestão imediatamente desde a 1ª rodada, escolha Player, Banker ou Tie abaixo.'}
           </p>
         </div>
       )}
 
-
+      {/* OPERATION TARGET SELECTOR */}
+      {onManualTargetChange && (
+        <div className="bg-black/35 border border-white/5 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <span className="text-[10px] font-black uppercase tracking-widest text-white/55">
+            Alvo da Aposta ({getModeLabel(config.mode)}):
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {([
+              { id: 'AUTO', label: 'Auto IA', activeClass: 'bg-[#c6a34f] text-black border-[#c6a34f]' },
+              { id: 'PLAYER', label: 'Player (1:1)', activeClass: 'bg-blue-600 text-white border-blue-400' },
+              { id: 'BANKER', label: 'Banker (0.95:1)', activeClass: 'bg-red-600 text-white border-red-400' },
+              { id: 'TIE', label: 'Tie (8:1)', activeClass: 'bg-emerald-600 text-white border-emerald-400' },
+              { id: 'RECORD_ONLY', label: 'Só Registrar', activeClass: 'bg-zinc-700 text-white border-zinc-500' }
+            ] as const).map((item) => {
+              const isSelected = manualTarget === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onManualTargetChange(item.id)}
+                  className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all cursor-pointer ${
+                    isSelected
+                      ? `${item.activeClass} shadow-sm`
+                      : 'bg-white/5 text-white/60 border-white/10 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* INPUT PANEL KEYBOARD */}
       <div>
         <div className="flex justify-between items-center mb-3">
           <h3 className="text-xs font-black uppercase tracking-widest text-[#c6a34f]">Entrada Rápida de Rodadas</h3>
-          <span className="text-[11px] text-zinc-400 font-bold uppercase">Selecione o resultado</span>
+          <span className="text-[11px] text-zinc-400 font-bold uppercase">
+            {hasActiveBetTarget ? `Apostando em ${resolvedEntry} • G${currentState.currentLevel}` : 'Selecione o resultado'}
+          </span>
         </div>
         
         <div className="grid grid-cols-3 gap-3">
           {options.map((opt) => {
-            // Is this option currently recommended?
-            const isTarget = activeSignal && activeSignal.entry && (
-              activeSignal.entry.toLowerCase() === opt.label.toLowerCase() ||
-              (opt.value === 'P' && activeSignal.entry.toLowerCase() === 'player') ||
-              (opt.value === 'B' && activeSignal.entry.toLowerCase() === 'banker') ||
-              (opt.value === 'T' && (activeSignal.entry.toLowerCase() === 'tie' || activeSignal.entry.toLowerCase() === 'empate'))
+            // Is this option currently targeted (AI signal or manual/recovery target)?
+            const normalizedResolved = resolvedEntry.toLowerCase();
+            const isTarget = Boolean(normalizedResolved) && (
+              normalizedResolved === opt.label.toLowerCase() ||
+              (opt.value === 'P' && (normalizedResolved === 'player' || normalizedResolved === 'p')) ||
+              (opt.value === 'B' && (normalizedResolved === 'banker' || normalizedResolved === 'b')) ||
+              (opt.value === 'T' && (normalizedResolved === 'tie' || normalizedResolved === 'tier' || normalizedResolved === 'empate' || normalizedResolved === 't'))
             );
 
             return (
@@ -241,17 +329,17 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
               >
                 {isTarget && (
                   <div className="absolute top-1 right-1 flex items-center gap-0.5 bg-black/70 px-1.5 py-0.2 rounded text-[9px] font-black text-[#c6a34f] border border-[#c6a34f]/30">
-                    <Sparkles size={8} /> SINAL
+                    <Sparkles size={8} /> {activeSignal && manualTarget === 'AUTO' ? 'SINAL' : 'ALVO'}
                   </div>
                 )}
                 
                 <span className="text-white font-black text-sm md:text-base tracking-tight group-hover:scale-105 transition-transform">{opt.label}</span>
-                <span className="text-white/80 font-mono text-[11px] font-bold">
-                  {isTarget ? `R$ ${currentBet.toFixed(0)}` : 'Registrar'}
+                <span className="text-white/90 font-mono text-[11px] font-bold">
+                  {isTarget ? `R$ ${currentBet.toFixed(2)}` : 'Registrar'}
                 </span>
                 {isTarget && tieCoverAmount > 0 && opt.value !== 'T' && (
                   <span className="text-[9px] text-green-300 font-black opacity-90 block leading-tight">
-                    +R$ {tieCoverAmount.toFixed(0)} TIE
+                    +R$ {tieCoverAmount.toFixed(2)} TIE
                   </span>
                 )}
               </button>
@@ -291,18 +379,23 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
             </div>
             <p className="text-xs text-zinc-400 leading-normal">
               {config.mode === ManagementMode.FIXED && 'Mão fixa mantida.'}
-              {config.mode === ManagementMode.MARTINGALE && 'Retorna à mão inicial.'}
-              {config.mode === ManagementMode.SOROS && 'Incorpora lucro na aposta.'}
-              {config.mode === ManagementMode.FIBONACCI && 'Recua 2 graus na progressão.'}
-              {config.mode === ManagementMode.CYCLIC && 'Reseta nível de aposta.'}
-              {config.mode === ManagementMode.SISTEMA_2_GANHOS && currentState.consecutiveWins === 1 ? 'Vitória dupla reduz 1 unidade base.' : 'Aposta mantida ou aguardando rodada.'}
+              {config.mode === ManagementMode.MARTINGALE && 'Recupera as perdas e retorna à mão inicial (1U / G0).'}
+              {config.mode === ManagementMode.SOROS && 'Incorpora o lucro na próxima aposta até completar os níveis.'}
+              {config.mode === ManagementMode.REVERSE_MARTINGALE && 'Multiplica a aposta na sequência positiva até o limite de níveis.'}
+              {config.mode === ManagementMode.SYSTEM_1326 && 'Avança no ciclo positivo [1, 3, 2, 6]U (reseta ao completar 6U).'}
+              {config.mode === ManagementMode.OSCARS_GRIND && 'Sobe +1U até atingir +1U de lucro no ciclo e reseta.'}
+              {config.mode === ManagementMode.LABOUCHERE && 'Elimina as pontas da lista e recalcula a soma.'}
+              {config.mode === ManagementMode.KELLY_CRITERION && 'Recalcula 2% sobre a banca atualizada.'}
+              {config.mode === ManagementMode.FIBONACCI && 'Recua 2 graus na sequência matemática.'}
+              {config.mode === ManagementMode.CYCLIC && 'Reseta para o 1º passo do ciclo.'}
+              {config.mode === ManagementMode.SISTEMA_2_GANHOS && (currentState.consecutiveWins === 1 ? '2ª vitória seguida reduz -1U na aposta.' : '1ª vitória mantém o valor (aguarda 2ª para reduzir).')}
               {config.mode === ManagementMode.STAR_2_2 && (currentState.consecutiveWins === 1 ? 'Vitória consecutiva fecha ciclo em lucro!' : 'Prepara 2ª mão no mesmo degrau (1.5x).')}
-              {config.mode === ManagementMode.STAR_2_0 && (currentState.consecutiveWins === 1 ? 'Vitória consecutiva fecha ciclo em lucro!' : 'Prepara 2ª mão do ciclo (dobra).')}
-              {config.mode === ManagementMode.DUTCH && 'Ao fechar o bloco de 3: reseta se lucrativo.'}
-              {config.mode === ManagementMode.PADOVAN && 'Reseta ao início da sequência.'}
-              {config.mode === ManagementMode.SISTEMA_2U_REC1 && 'Reduz uma unidade da entrada.'}
-              {config.mode === ManagementMode.D_ALEMBERT && 'Desce 1 unidade base.'}
-              {config.mode === ManagementMode.NIVEL_FIXO_RECUPERACAO && 'Se o saldo estiver positivo, reseta para a Entrada Base. Caso contrário, repete o mesmo nível (NFR84).'}
+              {config.mode === ManagementMode.STAR_2_0 && (currentState.consecutiveWins === 1 ? 'Vitória consecutiva fecha ciclo em lucro!' : 'Prepara 2ª mão do ciclo (2x).')}
+              {config.mode === ManagementMode.DUTCH && 'Registra no bloco de 3 rodadas; reseta se positivo ao fechar o bloco.'}
+              {config.mode === ManagementMode.PADOVAN && 'Reseta ao início da sequência (1U).'}
+              {config.mode === ManagementMode.SISTEMA_2U_REC1 && 'Reduz -1U da entrada (mínimo 1U).'}
+              {config.mode === ManagementMode.D_ALEMBERT && 'Desce -1U (mínimo 1U).'}
+              {config.mode === ManagementMode.NIVEL_FIXO_RECUPERACAO && 'Se zerou o prejuízo do ciclo, reseta para G0; senão mantém o mesmo nível (NFR84).'}
             </p>
           </div>
 
@@ -313,18 +406,23 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
             </div>
             <p className="text-xs text-zinc-400 leading-normal">
               {config.mode === ManagementMode.FIXED && 'Mão preserva valor plano.'}
-              {config.mode === ManagementMode.MARTINGALE && 'Dobra valor atual de Gale.'}
-              {config.mode === ManagementMode.SOROS && 'Reseta para nível base.'}
-              {config.mode === ManagementMode.FIBONACCI && 'Sobe 1 degrau na sequência.'}
-              {config.mode === ManagementMode.CYCLIC && 'Passa de nível no ciclo.'}
-              {config.mode === ManagementMode.SISTEMA_2_GANHOS && 'Sobe 1 unidade na escala.'}
-              {config.mode === ManagementMode.STAR_2_2 && 'Avança 1 degrau na escala Star 2.2 [1,1,2,2,3,4,5,7,9,12]U.'}
-              {config.mode === ManagementMode.STAR_2_0 && 'Avança 1 degrau na escala Star 2.0.'}
-              {config.mode === ManagementMode.DUTCH && 'Mantém dentro do bloco de 3 rodadas; avança 1 degrau ao fechar bloco em prejuízo.'}
-              {config.mode === ManagementMode.PADOVAN && 'Avança 1 degrau na sequência de Padovan [1,1,1,2,2,3,4,5,7,9,12...]U.'}
-              {config.mode === ManagementMode.SISTEMA_2U_REC1 && 'Sobe +2 unidades na escala.'}
-              {config.mode === ManagementMode.D_ALEMBERT && 'Sobe 1 unidade base.'}
-              {config.mode === ManagementMode.NIVEL_FIXO_RECUPERACAO && 'Avança para o próximo nível (Entrada Base ➔ G1 ➔ G2 ➔ ... de acordo com NFR84).'}
+              {config.mode === ManagementMode.MARTINGALE && 'Dobra o valor da aposta (2x) para o próximo nível.'}
+              {config.mode === ManagementMode.SOROS && 'Reseta imediatamente para 1U.'}
+              {config.mode === ManagementMode.REVERSE_MARTINGALE && 'Reseta imediatamente para 1U.'}
+              {config.mode === ManagementMode.SYSTEM_1326 && 'Reseta imediatamente para o passo 1U do ciclo.'}
+              {config.mode === ManagementMode.OSCARS_GRIND && 'Mantém o mesmo valor da aposta e acumula no ciclo.'}
+              {config.mode === ManagementMode.LABOUCHERE && 'Adiciona o valor perdido ao final da lista.'}
+              {config.mode === ManagementMode.KELLY_CRITERION && 'Recalcula 2% sobre a banca reduzida.'}
+              {config.mode === ManagementMode.FIBONACCI && 'Avança +1 degrau na sequência Fibonacci.'}
+              {config.mode === ManagementMode.CYCLIC && 'Avança 1 passo no ciclo [1, 2, 4, 8, 16].'}
+              {config.mode === ManagementMode.SISTEMA_2_GANHOS && 'Sobe +1U e zera vitórias seguidas.'}
+              {config.mode === ManagementMode.STAR_2_2 && 'Avança 1 degrau na escala Star 2.2.'}
+              {config.mode === ManagementMode.STAR_2_0 && 'Mantém 1U no Estágio 1 (ou avança no Estágio 2 após déficit de 7U).'}
+              {config.mode === ManagementMode.DUTCH && 'Mantém no bloco de 3 rodadas; avança degrau ímpar se fechar o bloco negativo.'}
+              {config.mode === ManagementMode.PADOVAN && 'Avança 1 degrau na sequência de Padovan.'}
+              {config.mode === ManagementMode.SISTEMA_2U_REC1 && 'Sobe +2U na escala.'}
+              {config.mode === ManagementMode.D_ALEMBERT && 'Sobe +1U.'}
+              {config.mode === ManagementMode.NIVEL_FIXO_RECUPERACAO && 'Avança para o próximo nível (G0 ➔ G1 ➔ G2... NFR84).'}
             </p>
           </div>
         </div>

@@ -3,6 +3,7 @@ import { REGIONAL_BETS_DEFINITIONS, detectRegionalSector } from '../constants';
 
 export const getEnrichedRules = (sName: string, sRules: any, itemGameType: GameType) => {
   const hasBac = sRules && sRules.baccaratPattern && sRules.baccaratPattern.length > 0;
+  const hasSequencePattern = sRules && Array.isArray(sRules.sequencePattern) && sRules.sequencePattern.length > 0;
   const hasTrigger = sRules && sRules.triggerConfig;
   const hasMined = sRules && sRules.minedId;
   const hasPredicted = sRules && sRules.predictedEntry;
@@ -17,7 +18,7 @@ export const getEnrichedRules = (sName: string, sRules: any, itemGameType: GameT
   }
 
   const hasBets = sRules && sRules.bets && sRules.bets.length > 0;
-  if (hasBets || hasBac || hasTrigger || hasMined || hasPredicted) return sRules;
+  if (hasBets || hasBac || hasSequencePattern || hasTrigger || hasMined || hasPredicted) return sRules;
 
   const sNameLower = sName.toLowerCase();
   if (itemGameType === GameType.ROULETTE) {

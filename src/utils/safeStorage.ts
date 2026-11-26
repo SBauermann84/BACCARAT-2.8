@@ -56,23 +56,26 @@ export const safeStorage: SynchronousStorage = {
           localStorage.setItem(key, value);
           return;
         } catch (retryErr) {
-          // 3. If key is casino-ai-storage, attempt emergency compression
-          if (key === 'casino-ai-storage') {
+          // 3. If key is casino-ai storage, attempt emergency compression
+          if (key === 'casino-ai-storage' || key === 'casino-ai-baccarat-storage') {
             try {
               const parsed = JSON.parse(value);
               if (parsed?.state) {
-                // Trim state history heavily to fit
+                // Trim session history while keeping as much backtest sample as possible
                 if (Array.isArray(parsed.state.historyRoulette)) {
                   parsed.state.historyRoulette = parsed.state.historyRoulette.slice(0, 100);
                 }
                 if (Array.isArray(parsed.state.historyBaccarat)) {
-                  parsed.state.historyBaccarat = parsed.state.historyBaccarat.slice(0, 100);
+                  parsed.state.historyBaccarat = parsed.state.historyBaccarat.slice(0, 150);
                 }
                 if (Array.isArray(parsed.state.backtestHistoryRoulette)) {
                   parsed.state.backtestHistoryRoulette = parsed.state.backtestHistoryRoulette.slice(0, 100);
                 }
+                if (Array.isArray(parsed.state.backtestHistoryBaccaratCompact)) {
+                  parsed.state.backtestHistoryBaccaratCompact = parsed.state.backtestHistoryBaccaratCompact.slice(0, 20000);
+                }
                 if (Array.isArray(parsed.state.backtestHistoryBaccarat)) {
-                  parsed.state.backtestHistoryBaccarat = parsed.state.backtestHistoryBaccarat.slice(0, 100);
+                  parsed.state.backtestHistoryBaccarat = parsed.state.backtestHistoryBaccarat.slice(0, 2000);
                 }
                 if (Array.isArray(parsed.state.dailyHistory)) {
                   parsed.state.dailyHistory = parsed.state.dailyHistory.slice(0, 15).map((d: any) => ({
@@ -81,7 +84,7 @@ export const safeStorage: SynchronousStorage = {
                   }));
                 }
                 localStorage.setItem(key, JSON.stringify(parsed));
-                console.info('[safeStorage] Successfully saved trimmed emergency backup of casino-ai-storage');
+                console.info('[safeStorage] Successfully saved trimmed emergency backup of store state');
                 return;
               }
             } catch (_) {}

@@ -21,7 +21,7 @@ export interface StrategySignal {
 }
 
 export const strategyEngine = {
-  findStrategySignalsSync(strategies: Strategy[], history: GameResult[], gameType: GameType): StrategySignal[] {
+  findStrategySignalsSync(strategies: Strategy[], history: GameResult[], gameType: GameType, minWinRate: number = 70): StrategySignal[] {
     if (history.length < 1) return [];
 
     const activeStrategies = strategies.filter(s => s.isActive && s.gameType === gameType);
@@ -30,16 +30,22 @@ export const strategyEngine = {
     const signals: StrategySignal[] = [];
     
     // Get historical recommendation across full history synchronously
-    const historicalRec = learningService.getRecommendedEntrySync(gameType, history);
+    const historicalRec = learningService.getRecommendedEntrySync(gameType, history, minWinRate);
 
     for (const strategy of activeStrategies) {
-      // Bloqueio rigoroso de sinais para estratégias com assertividade abaixo de 40%
-      if (strategy.performance && (strategy.performance.totalEntries || 0) >= 2 && (strategy.performance.winRate || 0) < 40) {
+      const enrichedRules = getEnrichedRules(strategy.name, strategy.rules, strategy.gameType);
+      const isTieTarget = String(enrichedRules?.predictedEntry || strategy.rules?.bets?.[0]?.target || '').toUpperCase() === 'TIE';
+      const effectiveMinWinRate = isTieTarget
+        ? (minWinRate >= 75 ? 30 : 25)
+        : minWinRate;
+
+      // Bloqueio rigoroso de sinais para estratégias testadas com assertividade abaixo do win rate configurado
+      if (strategy.performance && (strategy.performance.totalEntries || 0) >= 2 && (strategy.performance.winRate || 0) < effectiveMinWinRate) {
         continue;
       }
 
       if (strategy.id === 'system-roulette-historical-base' || strategy.id === 'system-baccarat-historical-base') {
-        if (historicalRec && historicalRec.confidence >= 65) {
+        if (historicalRec && historicalRec.confidence >= minWinRate) {
           signals.push({
             type: historicalRec.confidence >= 80 ? 'strong' : 'moderate',
             patternName: historicalRec.patternName,
@@ -56,7 +62,6 @@ export const strategyEngine = {
         continue;
       }
 
-      const enrichedRules = getEnrichedRules(strategy.name, strategy.rules, strategy.gameType);
       const enrichedStrategy = { ...strategy, rules: enrichedRules };
 
       if (strategy.gameType === GameType.BACCARAT) {
@@ -68,6 +73,8 @@ export const strategyEngine = {
           if (trigger) {
             signalValue = trigger === 'BANKER' ? 'B' : trigger === 'PLAYER' ? 'P' : 'T';
           }
+        } else if (enrichedRules?.sequencePattern && Array.isArray(enrichedRules.sequencePattern) && enrichedRules.sequencePattern.length > 0 && enrichedRules?.predictedEntry) {
+          signalValue = evaluateBaccaratSequencePattern(enrichedRules.sequencePattern, enrichedRules.predictedEntry, history);
         } else if (enrichedRules && enrichedRules.predictedEntry) {
           // Mined strategy with explicit predicted entry
           signalValue = enrichedRules.predictedEntry === 'BANKER' ? 'B' : enrichedRules.predictedEntry === 'PLAYER' ? 'P' : 'T';
@@ -76,16 +83,25 @@ export const strategyEngine = {
         }
 
         if (signalValue) {
-          signals.push({
-            type: strategy.performance.winRate >= 70 ? 'strong' : 'moderate',
-            patternName: strategy.name,
-            confidence: Math.max(70, Math.round(strategy.performance.winRate || 75)),
-            entry: signalValue === 'P' ? 'PLAYER' : signalValue === 'B' ? 'BANKER' : 'TIE',
-            source: 'strategy',
-            strategyId: strategy.id,
-            strategyName: strategy.name,
-            winRate: strategy.performance.winRate || 70
-          });
+          const hasPerf = (strategy.performance?.totalEntries || 0) > 0;
+          const resolvedWinRate = hasPerf ? (strategy.performance?.winRate ?? 0) : Math.max(70, effectiveMinWinRate);
+          const isTieSignal = signalValue === 'T';
+          const tieRoiOk = !isTieSignal || !hasPerf || (strategy.performance?.roi ?? 0) > 0;
+          if (resolvedWinRate >= effectiveMinWinRate && tieRoiOk) {
+            const confidenceScore = isTieSignal
+              ? Math.min(96, Math.max(Math.round(resolvedWinRate), Math.round(65 + Math.min(30, (strategy.performance?.roi || 0) / 10))))
+              : Math.round(resolvedWinRate);
+            signals.push({
+              type: (isTieSignal ? confidenceScore >= 80 : resolvedWinRate >= 75) ? 'strong' : 'moderate',
+              patternName: strategy.name,
+              confidence: confidenceScore,
+              entry: signalValue === 'P' ? 'PLAYER' : signalValue === 'B' ? 'BANKER' : 'TIE',
+              source: 'strategy',
+              strategyId: strategy.id,
+              strategyName: strategy.name,
+              winRate: resolvedWinRate
+            });
+          }
         }
         continue;
       }
@@ -131,7 +147,7 @@ export const strategyEngine = {
         }
 
         finalConfidence = Math.round((strategyAssertivity * 0.4) + (trendConfidence * 0.6));
-        isTriggered = finalConfidence >= 64;
+        isTriggered = finalConfidence >= minWinRate;
       }
 
       if (isTriggered) {
@@ -178,8 +194,8 @@ export const strategyEngine = {
     return signals.sort((a, b) => b.confidence - a.confidence).slice(0, 3);
   },
 
-  async findStrategySignals(strategies: Strategy[], history: GameResult[], gameType: GameType): Promise<StrategySignal[]> {
-    return this.findStrategySignalsSync(strategies, history, gameType);
+  async findStrategySignals(strategies: Strategy[], history: GameResult[], gameType: GameType, minWinRate: number = 70): Promise<StrategySignal[]> {
+    return this.findStrategySignalsSync(strategies, history, gameType, minWinRate);
   },
 
   calculateFullPerformance(strategy: Strategy, history: GameResult[]): Strategy['performance'] {
@@ -226,7 +242,7 @@ export const strategyEngine = {
     const normalizedInitialBet = Math.round(Number(initialBetFromConfig || 10) * 100) / 100;
 
     const betScale = normalizedBetSize / (normalizedInitialBet || 1);
-    const stepSize = managementConfig?.minChip || (strategy.gameType === GameType.BACCARAT ? 0.20 : 0.10);
+    const stepSize = managementConfig?.minChip || (strategy.gameType === GameType.BACCARAT ? 1.00 : 0.10);
 
     if (strategy.rules.bets && strategy.rules.bets.length > 0) {
       let spinProfit = 0;
@@ -320,6 +336,35 @@ export const strategyEngine = {
     return 0;
   }
 };
+
+export function normalizeBaccaratOutcome(res: any): 'P' | 'B' | 'T' {
+  const s = String(res ?? '').toUpperCase().trim();
+  if (s === 'B' || s === 'BANKER' || s === 'BANCA' || s === 'BANQUEIRO' || s === 'RED' || s === 'VERMELHO') return 'B';
+  if (s === 'T' || s === 'TIE' || s === 'EMPATE' || s === 'E' || s === 'TIER' || s === 'GREEN' || s === 'VERDE') return 'T';
+  return 'P';
+}
+
+export function evaluateBaccaratSequencePattern(
+  sequencePattern: string[],
+  predictedEntry: string,
+  historyNewestFirst: GameResult[]
+): 'P' | 'B' | 'T' | null {
+  if (!Array.isArray(sequencePattern) || sequencePattern.length === 0) return null;
+  if (!historyNewestFirst || historyNewestFirst.length < sequencePattern.length) return null;
+
+  const recentChrono = historyNewestFirst
+    .slice(0, sequencePattern.length)
+    .reverse()
+    .map(h => normalizeBaccaratOutcome(h.result));
+
+  for (let i = 0; i < sequencePattern.length; i++) {
+    if (recentChrono[i] !== normalizeBaccaratOutcome(sequencePattern[i])) {
+      return null;
+    }
+  }
+
+  return normalizeBaccaratOutcome(predictedEntry);
+}
 
 export function checkBaccaratPattern(pattern: any[], history: GameResult[]): string | null {
   if (!pattern || pattern.length === 0) return null;

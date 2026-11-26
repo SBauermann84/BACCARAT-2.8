@@ -1,12 +1,20 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { TrendingUp, AlertTriangle, CheckCircle2, Zap, Info, HelpCircle, BookOpen, Lightbulb } from 'lucide-react';
-import { SignalType, Strategy } from '../types';
+import { GameType, SignalType, Strategy } from '../types';
 import { COLOR_MAP } from '../constants';
 import { useAppStore } from '../store/useAppStore';
 import { getStrategyExplanation } from '../engines/dynamicStrategyEngine';
 import { useTranslation } from '../locales/translations';
-import { getPositionCountForSignal } from '../engines/progressionEngine';
+import {
+  getPositionCountForSignal,
+  generateFibonacciSequence,
+  generatePadovanSequence,
+  generateStar22Sequence,
+  generateStar20Sequence,
+  clampManagementLevels,
+  safeRoundMoney
+} from '../engines/progressionEngine';
 
 interface SignalsPanelProps {
   signals: any[];
@@ -14,96 +22,120 @@ interface SignalsPanelProps {
   strategies?: Strategy[];
   currentGaleLevel?: number;
   sequenceBaseBet?: number;
+  currentBetSize?: number;
 }
 
 const getGaleChipMultiplier = (level: number, management: any): number => {
   if (level <= 0) return 1;
-  const mode = management?.mode;
-  const multiplier = management?.multiplier || 2;
-  const manualChips = management?.manualGaleChips;
-  if (manualChips && manualChips[level] !== undefined && manualChips[level] !== null && manualChips[level] > 0) {
-    return manualChips[level];
-  }
+  const maxAllowed = clampManagementLevels(management?.levels);
+  const clampedLevel = Math.min(level, Math.max(0, maxAllowed));
+  if (clampedLevel <= 0) return 1;
 
-  const star22Seq = [1, 1, 2, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
-  const star20Seq = [1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
-  const fibSequence = [1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 1597, 2584, 4181, 6765, 10946, 17711, 28657, 46368, 75025, 121393, 196418, 317811, 514229, 832040, 1346269, 2178309];
-  const padovanSequence = [1, 1, 1, 2, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
+  const mode = management?.mode;
+  const multiplier = 2;
+
+  const seqLen = Math.max(105, clampedLevel + 5);
+  const star22Seq = generateStar22Sequence(seqLen);
+  const star20Seq = generateStar20Sequence(seqLen);
+  const fibSequence = generateFibonacciSequence(seqLen);
+  const padovanSequence = generatePadovanSequence(seqLen);
 
   switch (mode) {
     case 'martingale':
+    case 'reverse_martingale':
+      return Math.pow(multiplier, clampedLevel);
     case 'soros':
-      return Math.pow(multiplier, level);
+      return Math.pow(2, clampedLevel);
+    case 'system_1326': {
+      const cycle1326 = [1, 3, 2, 6];
+      const cappedStep = Math.min(3, Math.max(0, maxAllowed), clampedLevel);
+      return cycle1326[cappedStep] || 1;
+    }
     case 'fibonacci':
-      return fibSequence[level] || fibSequence[fibSequence.length - 1] || 1;
+      return fibSequence[clampedLevel] || fibSequence[fibSequence.length - 1] || 1;
     case 'cyclic': {
       const cycle = [1, 2, 4, 8, 16];
-      return cycle[level % cycle.length] || 1;
+      return cycle[clampedLevel % cycle.length] || 1;
     }
     case 'sistema_2_ganhos':
     case 'd_alembert':
     case 'nivel_fixo_recuperacao':
-      return 1 + level;
+      return 1 + clampedLevel;
+    case 'oscars_grind':
+      return 1;
     case 'sistema_2u_rec1':
-      return 1 + 2 * level;
+      return 1 + 2 * clampedLevel;
+    case 'labouchere': {
+      const lab = (management?.customLabouchereSequence && management.customLabouchereSequence.length > 0)
+        ? [...management.customLabouchereSequence]
+        : [1, 2, 3];
+      let units = lab.length === 1 ? lab[0] : lab[0] + lab[lab.length - 1];
+      for (let i = 0; i < clampedLevel; i++) {
+        lab.push(units);
+        units = lab.length === 1 ? lab[0] : lab[0] + lab[lab.length - 1];
+      }
+      return units;
+    }
     case 'star_2_2':
-      return level < star22Seq.length ? star22Seq[level] : star22Seq[star22Seq.length - 1];
+      return star22Seq[clampedLevel] || star22Seq[star22Seq.length - 1] || 1;
     case 'star_2_0':
-      return level < star20Seq.length ? star20Seq[level] : star20Seq[star20Seq.length - 1];
+      return star20Seq[clampedLevel] || star20Seq[star20Seq.length - 1] || 1;
     case 'dutch': {
-      const dutchIdx = Math.floor(level / 3);
-      return 1 + dutchIdx * 2;
+      const dutchBlockIdx = Math.floor(clampedLevel / 3);
+      return 1 + dutchBlockIdx * 2;
     }
     case 'padovan':
-      return level < padovanSequence.length ? padovanSequence[level] : padovanSequence[padovanSequence.length - 1];
+      return padovanSequence[clampedLevel] || padovanSequence[padovanSequence.length - 1] || 1;
     case 'fixed':
+    case 'kelly_criterion':
     default:
       return 1;
   }
 };
 
-const SignalsPanel: React.FC<SignalsPanelProps> = ({ signals, winRate = 0, strategies: propStrategies, currentGaleLevel = 0, sequenceBaseBet }) => {
+const SignalsPanel: React.FC<SignalsPanelProps> = ({ signals, winRate = 0, strategies: propStrategies, currentGaleLevel = 0, sequenceBaseBet, currentBetSize }) => {
   const { tEntry } = useTranslation();
   const storeStrategies = useAppStore(state => state.strategies);
   const bankroll = useAppStore(state => state.bankroll);
-  const currentBaseChip = bankroll?.management?.minChip && bankroll?.management?.minChip > 0 
+  const rawBaseChip = bankroll?.management?.minChip && bankroll?.management?.minChip > 0 
     ? bankroll.management.minChip 
-    : (bankroll?.management?.initialBet && bankroll?.management?.initialBet > 0 ? bankroll.management.initialBet : 0.10);
+    : (bankroll?.management?.initialBet && bankroll?.management?.initialBet > 0 ? bankroll.management.initialBet : 1.00);
+  const currentBaseChip = safeRoundMoney(rawBaseChip);
 
   const strategies = propStrategies || storeStrategies;
   const [expandedSignals, setExpandedSignals] = React.useState<Record<number, boolean>>({});
 
-  const galeMultiplier = getGaleChipMultiplier(currentGaleLevel, bankroll?.management);
+  const galeMultiplier = (currentBetSize !== undefined && currentBetSize > 0 && currentBaseChip > 0)
+    ? Number((currentBetSize / currentBaseChip).toFixed(4))
+    : getGaleChipMultiplier(currentGaleLevel, bankroll?.management);
 
   const getSignalBetAndChip = (signal: any) => {
-    const positions = getPositionCountForSignal(signal);
+    const positions = getPositionCountForSignal(signal, bankroll?.management?.gameTarget || GameType.BACCARAT);
     const management = bankroll?.management;
+
+    if (positions === 1 && currentBetSize !== undefined && currentBetSize > 0) {
+      return {
+        totalCost: currentBetSize,
+        chipSize: currentBetSize
+      };
+    }
     
     if (currentGaleLevel === 0) {
-      const totalCost = positions * currentBaseChip;
+      const totalCost = safeRoundMoney(positions * currentBaseChip);
       return {
         totalCost,
         chipSize: currentBaseChip
       };
     } else {
-      const hasManual = management?.manualGaleChips && management?.manualGaleChips[currentGaleLevel] !== undefined && management?.manualGaleChips[currentGaleLevel] !== null && management?.manualGaleChips[currentGaleLevel] > 0;
-      if (hasManual) {
-        const manualChip = management.manualGaleChips[currentGaleLevel];
-        return {
-          totalCost: manualChip * currentBaseChip * positions,
-          chipSize: manualChip * currentBaseChip
-        };
-      }
-      
-      const seqBase = sequenceBaseBet !== undefined && sequenceBaseBet > 0 ? sequenceBaseBet : (currentBaseChip * positions);
+      const seqBase = currentBaseChip * positions;
       const targetTotal = seqBase * galeMultiplier;
       const chipSize = targetTotal / positions;
       const roundedChipSize = Math.max(currentBaseChip, Math.round(chipSize / currentBaseChip) * currentBaseChip);
-      const totalCost = roundedChipSize * positions;
+      const totalCost = safeRoundMoney(roundedChipSize * positions);
       
       return {
         totalCost,
-        chipSize: roundedChipSize
+        chipSize: safeRoundMoney(roundedChipSize)
       };
     }
   };
@@ -332,8 +364,16 @@ const SignalsPanel: React.FC<SignalsPanelProps> = ({ signals, winRate = 0, strat
                               <p className="font-bold text-white uppercase">{strategy.name}</p>
                               <div className="flex flex-wrap gap-x-3 gap-y-1 pt-1.5 border-t border-white/5">
                                 {strategy.rules?.bets?.map((bet: any, bIdx: number) => {
-                                  const spotAmount = bet.amount * currentBaseChip * galeMultiplier;
-                                  const spotLabel = bet.type === 'dozen' ? `${bet.target}ª Dúzia` : (bet.label ? String(bet.label).replace(/Rua Dupla/gi, 'Linha') : 'Linha');
+                                  const effectiveUnits = (strategy.gameType === GameType.BACCARAT && strategy.rules.bets.length === 1)
+                                    ? 1
+                                    : (bet.amount || 1);
+                                  const spotAmount = effectiveUnits * currentBaseChip * galeMultiplier;
+                                  const bTarget = String(bet.target || '').toLowerCase();
+                                  const spotLabel = bet.type === 'dozen'
+                                    ? `${bet.target}ª Dúzia`
+                                    : strategy.gameType === GameType.BACCARAT
+                                      ? (bTarget === 'banker' || bTarget === 'b' ? 'Banker' : bTarget === 'tie' || bTarget === 't' || bTarget === 'tier' || bTarget === 'empate' ? 'Tie (Tier 8:1)' : 'Player')
+                                      : (bet.label ? String(bet.label).replace(/Rua Dupla/gi, 'Linha') : 'Linha');
                                   return (
                                     <span key={bIdx} className="bg-white/5 px-2 py-1 rounded-md border border-white/5 text-zinc-300">
                                       {spotLabel}: <strong className="text-[#c6a34f]">R$ {spotAmount.toFixed(2)}</strong>
@@ -352,7 +392,17 @@ const SignalsPanel: React.FC<SignalsPanelProps> = ({ signals, winRate = 0, strat
                                     const firstBet = strategy.rules?.bets?.[0];
                                     if (firstBet) {
                                       const t = String(firstBet.type || '').toLowerCase();
-                                      const mult = (t === 'dozen' || t === 'coluna' || t === 'column' || t === 'dúzia' || t === 'duzia') ? 3
+                                      const targetStr = String(firstBet.target || signal.entry || '').toLowerCase();
+                                      const effectiveUnits = (strategy.gameType === GameType.BACCARAT && strategy.rules.bets.length === 1)
+                                        ? 1
+                                        : (firstBet.amount || 1);
+                                      const mult = strategy.gameType === GameType.BACCARAT
+                                        ? ((targetStr === 'tie' || targetStr === 't' || targetStr === 'tier' || targetStr === 'empate')
+                                            ? 9
+                                            : (targetStr === 'banker' || targetStr === 'b')
+                                              ? 1.95
+                                              : 2)
+                                        : (t === 'dozen' || t === 'coluna' || t === 'column' || t === 'dúzia' || t === 'duzia') ? 3
                                         : (t === 'line' || t === 'linha' || t === 'seisena') ? 6
                                         : (t === 'street' || t === 'rua') ? 12
                                         : (t === 'corner' || t === 'canto') ? 9
@@ -360,10 +410,10 @@ const SignalsPanel: React.FC<SignalsPanelProps> = ({ signals, winRate = 0, strat
                                         : (t === 'number' || t === 'pleno') ? 36
                                         : (t === 'color' || t === 'even_chance' || t === 'par' || t === 'ímpar') ? 2
                                         : 3;
-                                      const netProfit = ((firstBet.amount || 1) * baseMultiplier * mult) - totalCost;
+                                      const netProfit = (effectiveUnits * baseMultiplier * mult) - totalCost;
                                       return `LUCRO LÍQUIDO: R$ ${Math.max(0, netProfit).toFixed(2).replace('.', ',')}`;
                                     }
-                                    return `LUCRO LÍQUIDO: R$ ${(totalCost * 0.5).toFixed(2).replace('.', ',')}`;
+                                    return `LUCRO LÍQUIDO: R$ ${(totalCost * 0.95).toFixed(2).replace('.', ',')}`;
                                   })()}
                                 </div>
                               </div>

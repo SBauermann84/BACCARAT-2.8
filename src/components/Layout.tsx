@@ -143,7 +143,7 @@ const Layout: React.FC<LayoutProps> = ({
     { id: 'bankroll', label: t('menu.management'), icon: ShieldCheck },
     { id: 'strategies', label: t('menu.strategies'), icon: TrendingUp },
     { id: 'dailyStats', label: lang === 'pt-BR' ? 'Estatísticas' : 'Daily Stats', icon: LayoutDashboard },
-    { id: 'backtest', label: lang === 'pt-BR' ? 'Backtest Otimizador' : 'Backtest Optimizer', icon: Sparkles },
+    { id: 'backtest', label: lang === 'pt-BR' ? '18 Modos IA' : '18 Modes AI', icon: Sparkles },
   ];
 
   const toolsNavGroup = [

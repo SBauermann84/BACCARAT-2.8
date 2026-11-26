@@ -113,11 +113,10 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
     ? strategy.management.levels 
     : (strategy.rules?.maxGale !== undefined ? strategy.rules.maxGale : 2);
   const initialProgressionMode = strategy.management?.mode || strategy.rules?.progressionMode || ManagementMode.MARTINGALE;
-  const initialMultiplier = strategy.management?.multiplier || strategy.rules?.progressionMultiplier || 2.0;
+  const progressionMultiplier = 2.0;
 
   const [maxGale, setMaxGale] = useState<number>(initialMaxGale);
   const [progressionMode, setProgressionMode] = useState<ManagementMode>(initialProgressionMode);
-  const [progressionMultiplier, setProgressionMultiplier] = useState<number>(initialMultiplier);
   const [toastMessage, setToastMessage] = useState<string>('');
   const [copiedToast, setCopiedToast] = useState<boolean>(false);
   const [showJsonModal, setShowJsonModal] = useState<'export' | 'import' | null>(null);
@@ -2777,32 +2776,9 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                     {progressionMode === ManagementMode.NIVEL_FIXO_RECUPERACAO && "Trabalha com patamares fixos de recuperação sem explosão exponencial de fichas."}
                     {progressionMode === ManagementMode.STAR_2_2 && "Sistema intermediário Star de 2 níveis com proteção de capital."}
                     {progressionMode === ManagementMode.STAR_2_0 && "Sistema Star de transição rápida para recuperação dinâmica de perdas."}
-                    {progressionMode === ManagementMode.DUTCH && "Agrupa perdas anteriores e divide o valor pelas próximas rodadas para liquidação gradual."}
+                    {progressionMode === ManagementMode.DUTCH && "Blocos de 3 apostas na progressão ímpar [1, 3, 5, 7, 9...]; avança se o bloco fechar negativo e reseta ao base no positivo."}
                     {progressionMode === ManagementMode.PADOVAN && "Sequência matemática de crescimento mais suave que Fibonacci (1, 1, 1, 2, 2, 3, 4, 5, 7, 9...)."}
                   </div>
-
-                  {/* Multiplicador customizado se Martingale ou Soros */}
-                  {(progressionMode === ManagementMode.MARTINGALE || progressionMode === ManagementMode.SOROS) && (
-                    <div className="pt-2 flex items-center justify-between bg-black/40 p-2.5 rounded-lg border border-white/5">
-                      <span className="text-[11px] text-white/70 font-semibold">Multiplicador da Progressão:</span>
-                      <div className="flex items-center gap-1">
-                        {[1.5, 2.0, 2.5, 3.0].map(mult => (
-                          <button
-                            key={mult}
-                            type="button"
-                            onClick={() => setProgressionMultiplier(mult)}
-                            className={`px-2 py-1 rounded-md text-[10px] font-mono font-bold transition-all border cursor-pointer ${
-                              progressionMultiplier === mult
-                                ? 'bg-[#c6a34f] border-[#c6a34f] text-black'
-                                : 'bg-white/5 border-white/10 text-white/60 hover:text-white'
-                            }`}
-                          >
-                            {mult.toFixed(1)}x
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </div>
               </div>
             </div>

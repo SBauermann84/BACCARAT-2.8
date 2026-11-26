@@ -1,7 +1,7 @@
 import React, { useMemo, useEffect, useState } from 'react';
-import { GameType, ManagementMode, ManagementConfig, RiskProfile, Bankroll } from '../types';
-import { Calculator, TrendingUp, ShieldAlert, Target, Info, Sparkles, BookOpen, X, CheckCircle, AlertTriangle, RotateCcw, Plus, Minus, Coins } from 'lucide-react';
-import { calculateRecoveryBet, generateFibonacciSequence, generatePadovanSequence, getOptimalChipSize, calculateStopLossForLossSequence } from '../engines/progressionEngine';
+import { GameType, ManagementMode, ManagementConfig, Bankroll } from '../types';
+import { Calculator, TrendingUp, ShieldAlert, Target, Info, Sparkles, BookOpen, X, CheckCircle, AlertTriangle, Plus, Minus } from 'lucide-react';
+import { clampManagementLevels, calculateStopLossForLossSequence } from '../engines/progressionEngine';
 import { ChipSelector } from './ChipSelector';
 
 interface ManagementPanelProps {
@@ -35,7 +35,7 @@ const StopLossInteractiveCalculator: React.FC<StopLossCalculatorProps> = ({
   const [simBaseChip, setSimBaseChip] = useState<number>(defaultChip);
   const [simPositions, setSimPositions] = useState<number>(defaultN);
   const [simLossCount, setSimLossCount] = useState<number>(() => {
-    return (config.levels !== undefined ? config.levels : 2) + 1;
+    return Math.max(1, Math.min(100, clampManagementLevels(config.levels) + 1));
   });
   const [showTable, setShowTable] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -46,11 +46,20 @@ const StopLossInteractiveCalculator: React.FC<StopLossCalculatorProps> = ({
     }
   }, [positionCount]);
 
+  useEffect(() => {
+    const updatedChip = config.minChip && config.minChip > 0 ? config.minChip : (config.initialBet && config.initialBet > 0 ? config.initialBet : 1.00);
+    setSimBaseChip(updatedChip);
+  }, [config.minChip, config.initialBet]);
+
+  useEffect(() => {
+    setSimLossCount(Math.max(1, Math.min(100, clampManagementLevels(config.levels) + 1)));
+  }, [config.levels]);
+
   const calculation = useMemo(() => {
     return calculateStopLossForLossSequence(config, simBaseChip, simPositions, simLossCount);
   }, [config, simBaseChip, simPositions, simLossCount]);
 
-  const bankrollTotal = bankroll.initial || 1000;
+  const bankrollTotal = bankroll.initialBalance || bankroll.balance || 1000;
   const stopLossValue = calculation.totalStopLossRequired;
   const bankrollPercent = bankrollTotal > 0 ? (stopLossValue / bankrollTotal) * 100 : 0;
 
@@ -66,7 +75,7 @@ const StopLossInteractiveCalculator: React.FC<StopLossCalculatorProps> = ({
 
   const chipPresets = [1.00, 5.00, 10.00, 25.00, 125.00, 500.00];
   const positionPresets = isBaccarat ? [1, 2, 3] : [30, 24, 18, 12, 11, 6, 1];
-  const lossPresets = [3, 4, 5, 6, 7, 8, 10, 12];
+  const lossPresets = [3, 5, 10, 15, 25, 50, 100];
 
   return (
     <div className="bg-[#111111] p-6 rounded-3xl border border-[#c6a34f]/30 space-y-6 shadow-[0_0_30px_rgba(198,163,79,0.05)]">
@@ -186,9 +195,9 @@ const StopLossInteractiveCalculator: React.FC<StopLossCalculatorProps> = ({
             <input
               type="number"
               min="1"
-              max="25"
+              max="100"
               value={simLossCount}
-              onChange={(e) => setSimLossCount(Math.max(1, parseInt(e.target.value) || 1))}
+              onChange={(e) => setSimLossCount(Math.max(1, Math.min(100, parseInt(e.target.value) || 1)))}
               className="w-full bg-black/60 border border-white/10 rounded-xl px-3 py-2 text-sm font-mono text-white font-bold focus:border-[#c6a34f] outline-none"
             />
             <span className="text-xs font-bold font-mono text-red-400">Perdas</span>
@@ -223,7 +232,7 @@ const StopLossInteractiveCalculator: React.FC<StopLossCalculatorProps> = ({
             R$ {stopLossValue.toFixed(2).replace('.', ',')}
           </div>
           <span className="text-[9px] text-white/40 font-mono">
-            {simPositions} posições × R$ {simBaseChip.toFixed(2).replace('.', ',')} base × progressão
+            {simPositions} posições × R$ {simBaseChip.toFixed(2).replace('.', ',')} (1X) × progressão
           </span>
         </div>
 
@@ -349,178 +358,8 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
 
   const isRoulette = false;
 
-  const handleChipValueChange = (levelIdx: number, valStr: string) => {
-    const cleanStr = valStr.replace(',', '.');
-    const val = parseFloat(cleanStr);
-    
-    const currentManualChips = config.manualGaleChips ? [...config.manualGaleChips] : [];
-    
-    while (currentManualChips.length <= levelIdx) {
-      currentManualChips.push(null as any);
-    }
-    
-    if (isNaN(val) || val <= 0) {
-      currentManualChips[levelIdx] = null as any;
-    } else {
-      currentManualChips[levelIdx] = Number(val.toFixed(2));
-    }
-    
-    while (currentManualChips.length > 0 && currentManualChips[currentManualChips.length - 1] === null) {
-      currentManualChips.pop();
-    }
-    
-    onChange({
-      manualGaleChips: currentManualChips.length > 0 ? currentManualChips : undefined,
-      profile: RiskProfile.CUSTOM
-    });
-  };
-
-  const handleAdjustChipValue = (levelIdx: number, delta: number) => {
-    const currentProg = progressions[levelIdx];
-    if (!currentProg) return;
-    
-    const currentValue = currentProg.chipValue;
-    const newValue = Math.max(0.10, Number((currentValue + delta).toFixed(2)));
-    
-    handleChipValueChange(levelIdx, newValue.toString());
-  };
-
-  const handleResetChip = (levelIdx: number) => {
-    if (!config.manualGaleChips) return;
-    const currentManualChips = [...config.manualGaleChips];
-    if (levelIdx < currentManualChips.length) {
-      currentManualChips[levelIdx] = null as any;
-    }
-    
-    while (currentManualChips.length > 0 && currentManualChips[currentManualChips.length - 1] === null) {
-      currentManualChips.pop();
-    }
-    
-    onChange({
-      manualGaleChips: currentManualChips.length > 0 ? currentManualChips : undefined
-    });
-  };
-
-  const handleResetAllChips = () => {
-    onChange({
-      manualGaleChips: undefined
-    });
-  };
-
-  const progressions = useMemo(() => {
-    if (!config) return [];
-    const levels = [];
-    
-    const levelsCount = config.levels !== undefined ? config.levels : 10;
-    const multiplier = config.multiplier || 2;
-    const isRoulette = false;
-    const isBaccarat = config.gameTarget === GameType.BACCARAT;
-
-    const N = positionCount || (isBaccarat ? 1 : 11);
-    
-    // In units (u): Base chip size per number is 1 u
-    const baseUnitChip = 1.0;
-    const initialBetInUnits = Number((baseUnitChip * N).toFixed(1));
-    
-    let currentBetInUnits = initialBetInUnits;
-    let totalInvestedUnits = 0;
-
-    const fibSequence = generateFibonacciSequence(Math.max(30, levelsCount + 5));
-    const padovanSequence = generatePadovanSequence(Math.max(30, levelsCount + 5));
-    const star22Seq = [1, 1, 2, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
-    const star20Seq = [1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
-
-    for (let i = 1; i <= levelsCount + 1; i++) {
-        let defaultLevelUnitChip = 1.0;
-
-        if (config.mode === ManagementMode.MARTINGALE) {
-          defaultLevelUnitChip = Math.pow(multiplier, i - 1);
-        } else if (config.mode === ManagementMode.FIBONACCI) {
-          defaultLevelUnitChip = fibSequence[i - 1] || fibSequence[fibSequence.length - 1];
-        } else if (config.mode === ManagementMode.FIXED) {
-          defaultLevelUnitChip = 1.0;
-        } else if (config.mode === ManagementMode.CYCLIC) {
-          const cycle = [1, 2, 4, 8, 16];
-          defaultLevelUnitChip = cycle[(i - 1) % cycle.length] || 1;
-        } else if (config.mode === ManagementMode.SISTEMA_2_GANHOS) {
-          defaultLevelUnitChip = i;
-        } else if (config.mode === ManagementMode.SISTEMA_2U_REC1) {
-          defaultLevelUnitChip = 1 + 2 * (i - 1);
-        } else if (config.mode === ManagementMode.D_ALEMBERT) {
-          defaultLevelUnitChip = i;
-        } else if (config.mode === ManagementMode.NIVEL_FIXO_RECUPERACAO) {
-          defaultLevelUnitChip = i;
-        } else if (config.mode === ManagementMode.STAR_2_2) {
-          defaultLevelUnitChip = (i - 1) < star22Seq.length ? star22Seq[i - 1] : star22Seq[star22Seq.length - 1];
-        } else if (config.mode === ManagementMode.STAR_2_0) {
-          defaultLevelUnitChip = (i - 1) < star20Seq.length ? star20Seq[i - 1] : star20Seq[star20Seq.length - 1];
-        } else if (config.mode === ManagementMode.DUTCH) {
-          const dutchIdx = Math.floor((i - 1) / 3);
-          defaultLevelUnitChip = 1 + dutchIdx * 2;
-        } else if (config.mode === ManagementMode.PADOVAN) {
-          defaultLevelUnitChip = (i - 1) < padovanSequence.length ? padovanSequence[i - 1] : padovanSequence[padovanSequence.length - 1];
-        } else {
-          defaultLevelUnitChip = Number((currentBetInUnits / N).toFixed(1));
-        }
-
-        let levelUnitChip = defaultLevelUnitChip;
-        const hasManualOverride = config.manualGaleChips && config.manualGaleChips[i-1] !== undefined && config.manualGaleChips[i-1] !== null && config.manualGaleChips[i-1] > 0;
-        if (hasManualOverride) {
-          levelUnitChip = config.manualGaleChips![i-1];
-        }
-
-        let mainBetInUnits = Number((levelUnitChip * N).toFixed(1));
-        let protectionBetInUnits = 0;
-        
-        if (isRoulette) {
-          if (config.coverZero) {
-            protectionBetInUnits = (config.unitsZero !== undefined ? config.unitsZero : 1.0) * levelUnitChip;
-          }
-        } else if (isBaccarat && config.coverTie) {
-          protectionBetInUnits = (config.unitsTier !== undefined ? config.unitsTier : 1.0) * levelUnitChip;
-        }
-
-        const totalBetInUnits = mainBetInUnits + protectionBetInUnits;
-        totalInvestedUnits += totalBetInUnits;
-        
-        const payoutUnits = isBaccarat ? (mainBetInUnits * 2) : Number((levelUnitChip * 36).toFixed(1));
-        const protectionPayoutUnits = protectionBetInUnits * (isRoulette ? 36 : (isBaccarat ? 9 : 0));
-
-        levels.push({
-          level: i,
-          bet: mainBetInUnits,
-          chipValue: levelUnitChip,
-          isManual: hasManualOverride,
-          defaultChipValue: defaultLevelUnitChip,
-          protection: protectionBetInUnits,
-          totalBet: totalBetInUnits,
-          accumulated: totalInvestedUnits,
-          profit: payoutUnits - totalInvestedUnits,
-          protectionProfit: protectionPayoutUnits > 0 ? protectionPayoutUnits - totalInvestedUnits : 0
-        });
-
-        if (config.mode === ManagementMode.MARTINGALE) {
-          currentBetInUnits = initialBetInUnits * Math.pow(multiplier, i);
-        } else if (config.mode === ManagementMode.FIBONACCI) {
-          currentBetInUnits = initialBetInUnits * (fibSequence[i] || fibSequence[fibSequence.length - 1]);
-        } else if (config.mode === ManagementMode.STAR_2_2) {
-          currentBetInUnits = initialBetInUnits * (i < star22Seq.length ? star22Seq[i] : star22Seq[star22Seq.length - 1]);
-        } else if (config.mode === ManagementMode.STAR_2_0) {
-          currentBetInUnits = initialBetInUnits * (i < star20Seq.length ? star20Seq[i] : star20Seq[star20Seq.length - 1]);
-        } else if (config.mode === ManagementMode.DUTCH) {
-          const dutchIdx = Math.floor(i / 3);
-          currentBetInUnits = initialBetInUnits * (1 + dutchIdx * 2);
-        } else if (config.mode === ManagementMode.PADOVAN) {
-          currentBetInUnits = initialBetInUnits * (i < padovanSequence.length ? padovanSequence[i] : padovanSequence[padovanSequence.length - 1]);
-        } else {
-          currentBetInUnits = initialBetInUnits * (i + 1);
-        }
-    }
-    return levels;
-  }, [config, positionCount]);
-
   const modes = [
-    { id: ManagementMode.MARTINGALE, label: 'Martingale', desc: 'Recuperação agressiva.' },
+    { id: ManagementMode.MARTINGALE, label: 'Martingale (Original)', desc: 'Dobra 2x após perda a partir de 1U; reseta para 1U na vitória.' },
     { id: ManagementMode.STAR_2_2, label: 'Star 2.2', desc: 'Escala [1,1,2,2,3,4,5,7,9,12]U para 2 vitórias seguidas.' },
     { id: ManagementMode.STAR_2_0, label: 'Star 2.0', desc: 'Estágio 1 (1U com parlay) e Estágio 2 [1,2,3,4,5,7,9,12]U. Busca 2 vitórias seguidas.' },
     { id: ManagementMode.DUTCH, label: 'Gerenciamento Holandês', desc: 'Blocos de 3 apostas na escala [1,3,5,7,9,11...]U.' },
@@ -552,14 +391,14 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
       example: 'Você aposta R$ 10. Se vencer, ganha R$ 10 e aposta R$ 10 na próxima. Se perder, perde R$ 10 e continua apostando R$ 10.'
     },
     [ManagementMode.MARTINGALE]: {
-      name: 'Martingale (Dobro)',
+      name: 'Martingale Original (Clássico 2x)',
       risk: 'Extremo',
       riskColor: 'text-red-500 bg-red-500/10 border-red-500/20',
-      objective: 'Garantir lucro de 1 unidade após qualquer sequência de perdas.',
-      howItWorks: 'Após cada derrota, você multiplica o valor da aposta anterior pelo fator multiplicador (geralmente 2x). Ao vencer, você recupera todas as perdas anteriores acumuladas e obtém exatamente 1 unidade de lucro inicial, resetando a aposta para o valor base.',
-      pros: 'Garante lucro constante no curto prazo, pois basta uma única vitória em qualquer nível para apagar todo o prejuízo anterior.',
-      contras: 'Altamente perigoso. Sequências longas de derrotas consecutivas exigem capitais astronômicos e atingem rapidamente os limites máximos de aposta permitidos pelas mesas.',
-      example: 'Aposta R$ 10 (perde) -> Aposta R$ 20 (perde) -> Aposta R$ 40 (perde) -> Aposta R$ 80 (vence). Você recupera os R$ 70 perdidos e ganha R$ 10 de lucro líquido.'
+      objective: 'Garantir lucro líquido de 1 unidade (1U) ao encerrar qualquer sequência de perdas.',
+      howItWorks: 'Na versão original clássica (século XVIII), inicia-se sempre com 1 unidade (1U) na aposta base. Após cada derrota em apostas de chance simples (1:1), dobra-se exatamente o valor da aposta (2x: 1 → 2 → 4 → 8 → 16...). Ao conquistar qualquer vitória, recupera-se todo o prejuízo acumulado no ciclo mais +1U de lucro líquido, resetando imediatamente para 1U. Em caso de Empate (Tie/Push), aposta e nível são mantidos sem alteração.',
+      pros: 'Lógica clássica direta: basta uma única vitória em qualquer nível do ciclo para recuperar todas as perdas anteriores e fechar o ciclo no positivo (+1U).',
+      contras: 'Altamente perigoso em sequências longas de derrotas consecutivas, exigindo reserva de banca compatível com os níveis configurados e limites da mesa.',
+      example: 'Ficha R$ 1,00: Aposta R$ 1,00 (perde) -> Dobra R$ 2,00 (perde) -> Dobra R$ 4,00 (perde) -> Dobra R$ 8,00 (vence!). Recupera os R$ 7,00 perdidos, lucra R$ 1,00 líquido e reseta para R$ 1,00.'
     },
     [ManagementMode.SOROS]: {
       name: 'Soros',
@@ -754,43 +593,57 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
                </span>
                <div className="h-px w-1/2 bg-[#c6a34f]/20 my-2" />
                <span className="text-[9px] font-mono text-[#c6a34f] font-bold uppercase leading-none">
-                 {isRoulette ? 'Ficha Mínima: R$ 0,10 | Cobertura do Zero Habilitada' : 'Ficha Mínima: R$ 0,20 | Cobertura do Empate Habilitada'}
+                 {isRoulette ? 'Ficha Mínima: R$ 0,10 | Cobertura do Zero Habilitada' : 'Ficha Base Padrão: R$ 1,00 | Cobertura do Empate Habilitada'}
                </span>
              </div>
 
-             {/* Protection Coverage Toggle */}
-             <div className="pt-2 border-t border-white/5">
-                {isRoulette ? (
-                  <div className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10">
-                    <div>
-                      <span className="text-[10px] text-zinc-100 font-bold uppercase block">Cobrir o Zero</span>
-                      <span className="text-[8px] text-zinc-400 block">Ativa proteção no zero (Roleta)</span>
-                    </div>
-                    <button
-                      onClick={() => onChange({ coverZero: !config.coverZero })}
-                      className={`w-12 h-6 rounded-full p-1 transition-all ${config.coverZero ? 'bg-emerald-600' : 'bg-zinc-800'}`}
-                    >
-                      <div className={`w-4 h-4 rounded-full bg-white transition-all ${config.coverZero ? 'translate-x-[22px]' : 'translate-x-0'}`} />
-                    </button>
+             {/* Protection Coverage Toggle & Tier Units */}
+             <div className="pt-2 border-t border-white/5 space-y-3">
+                <div className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10">
+                  <div>
+                    <span className="text-[10px] text-zinc-100 font-bold uppercase block">Cobrir o Empate (Tie)</span>
+                    <span className="text-[8px] text-zinc-400 block">Ativa proteção no empate (Baccarat)</span>
                   </div>
-                ) : (
-                  <div className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10">
-                    <div>
-                      <span className="text-[10px] text-zinc-100 font-bold uppercase block">Cobrir o Empate (Tie)</span>
-                      <span className="text-[8px] text-zinc-400 block">Ativa proteção no empate (Baccarat)</span>
-                    </div>
-                    <button
-                      onClick={() => onChange({ coverTie: !config.coverTie })}
-                      className={`w-12 h-6 rounded-full p-1 transition-all ${config.coverTie ? 'bg-emerald-600' : 'bg-zinc-800'}`}
-                    >
-                      <div className={`w-4 h-4 rounded-full bg-white transition-all ${config.coverTie ? 'translate-x-[22px]' : 'translate-x-0'}`} />
-                    </button>
+                  <button
+                    type="button"
+                    aria-label="Cobrir o Empate (Tie)"
+                    onClick={() => onChange({ coverTie: !config.coverTie })}
+                    className={`w-12 h-6 rounded-full p-1 transition-all cursor-pointer ${config.coverTie ? 'bg-emerald-600' : 'bg-zinc-800'}`}
+                  >
+                    <div className={`w-4 h-4 rounded-full bg-white transition-all ${config.coverTie ? 'translate-x-[22px]' : 'translate-x-0'}`} />
+                  </button>
+                </div>
+
+                <div id="coberturas-config-panel" className="p-3.5 rounded-2xl bg-black/40 border border-[#c6a34f]/20 flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-extrabold uppercase text-[#c6a34f] tracking-widest flex items-center gap-1.5">
+                      <Sparkles size={12} /> Unidades Tier (Empate)
+                    </span>
+                    <span className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-md border ${config.coverTie ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : 'bg-white/5 text-white/40 border-white/10'}`}>
+                      {config.coverTie ? 'Proteção Tie Ativa' : 'Proteção Tie Desativada'}
+                    </span>
                   </div>
-                )}
+                  <div className="flex items-center gap-1.5 bg-black/50 border border-white/10 rounded-xl px-2.5 py-1.5 focus-within:border-[#c6a34f] transition-all">
+                    <input
+                      id="input-units-tier"
+                      aria-label="Unidades Tier (Empate)"
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      value={config.unitsTier !== undefined ? config.unitsTier : 1.0}
+                      onChange={(e) => onChange({ unitsTier: Math.max(0, parseFloat(e.target.value) || 0) })}
+                      className="w-full bg-transparent border-none p-0 font-mono text-sm text-white focus:outline-none focus:ring-0"
+                    />
+                    <span className="text-[10px] text-zinc-500 font-bold font-mono">u</span>
+                  </div>
+                </div>
              </div>
           </div>
+        </div>
 
-          <div className="bg-[#111111] p-6 rounded-3xl border border-white/5 space-y-6">
+        {/* Right Column: Modo de Jogo */}
+        <div className="space-y-6">
+          <div className="bg-[#111111] p-6 rounded-3xl border border-white/5 space-y-6 h-full flex flex-col">
             <div className="flex items-center justify-between border-b border-white/5 pb-4">
               <h3 className="text-sm font-bold uppercase tracking-widest text-[#c6a34f] flex items-center gap-2">
                 <Calculator size={18} /> Modo de Jogo
@@ -807,9 +660,9 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 gap-4 flex-1 content-start">
                <div className="col-span-2">
-                  <div className="grid grid-cols-2 gap-2 max-h-[220px] overflow-y-auto custom-scrollbar pr-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[340px] overflow-y-auto custom-scrollbar pr-1">
                      {modes.map(m => (
                        <div
                          key={m.id}
@@ -832,6 +685,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
                             }}
                             className="p-1.5 rounded bg-white/5 hover:bg-white/10 hover:text-white transition-all text-white/40 cursor-pointer ml-1.5 shrink-0"
                             title={`Ver explicação de ${m.label}`}
+                            aria-label={`Ver explicação de ${m.label}`}
                           >
                             <Info size={12} />
                           </button>
@@ -839,6 +693,68 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
                      ))}
                   </div>
                </div>
+
+               {/* Níveis Máximos (0 a 100) */}
+               <div className="col-span-2 bg-black/30 p-3.5 rounded-2xl border border-white/10 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="text-[10px] font-bold uppercase text-[#c6a34f] tracking-wider whitespace-nowrap">Níveis Máximos</span>
+                    <span className="text-[9px] font-mono text-white/40 whitespace-nowrap">0 a 100</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label="Diminuir níveis máximos"
+                      onClick={() => onChange({ levels: Math.max(0, clampManagementLevels(config.levels) - 1) })}
+                      className="p-2 rounded-xl bg-white/5 border border-white/10 text-white/70 hover:text-white hover:bg-white/10 transition-all cursor-pointer"
+                    >
+                      <Minus size={14} />
+                    </button>
+                    <input
+                      type="number"
+                      aria-label="Níveis Máximos"
+                      min="0"
+                      max="100"
+                      value={clampManagementLevels(config.levels)}
+                      onChange={(e) => {
+                        const val = Math.floor(Number(e.target.value) || 0);
+                        onChange({ levels: Math.max(0, Math.min(100, val)) });
+                      }}
+                      className="w-full text-center bg-black/50 border border-white/10 rounded-xl px-2 py-1.5 text-sm font-mono font-bold text-white focus:border-[#c6a34f] outline-none"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Aumentar níveis máximos"
+                      onClick={() => onChange({ levels: Math.min(100, clampManagementLevels(config.levels) + 1) })}
+                      className="p-2 rounded-xl bg-white/5 border border-white/10 text-white/70 hover:text-white hover:bg-white/10 transition-all cursor-pointer"
+                    >
+                      <Plus size={14} />
+                    </button>
+                  </div>
+               </div>
+
+               {/* Comportamento no Limite de Níveis */}
+               {config.mode !== ManagementMode.FIXED && config.mode !== ManagementMode.KELLY_CRITERION && (
+                 <div className="col-span-2 flex items-center justify-between p-3.5 rounded-2xl bg-black/25 border border-white/10">
+                    <div>
+                      <span className="text-[10px] text-zinc-100 font-bold uppercase block">
+                        Ao Atingir o Nível Máximo: {config.keepAtMaxGale ? 'TRAVAR VALOR' : 'RESETAR VALOR'}
+                      </span>
+                      <span className="text-[8px] text-zinc-400 block">
+                        {config.keepAtMaxGale
+                          ? 'Mantém o valor máximo do último nível configurado até recuperar/vencer.'
+                          : 'Aceita o fim do ciclo no nível máximo e reinicia na entrada base (1U).'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Alternar comportamento ao atingir o nível máximo"
+                      onClick={() => onChange({ keepAtMaxGale: !config.keepAtMaxGale })}
+                      className={`w-12 h-6 rounded-full p-1 transition-all cursor-pointer shrink-0 ${config.keepAtMaxGale ? 'bg-[#c6a34f]' : 'bg-zinc-800'}`}
+                    >
+                      <div className={`w-4 h-4 rounded-full bg-white transition-all ${config.keepAtMaxGale ? 'translate-x-[22px]' : 'translate-x-0'}`} />
+                    </button>
+                 </div>
+               )}
             </div>
 
             {config.mode === ManagementMode.LABOUCHERE && (
@@ -892,212 +808,6 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
               </div>
             )}
           </div>
-        </div>
-
-        {/* Right Column: Calculations and Info */}
-        <div className="bg-[#111111] p-6 rounded-3xl border border-white/5 flex flex-col">
-          <div className="flex items-center justify-between mb-6">
-            <h3 className="text-sm font-bold uppercase tracking-widest text-[#c6a34f] flex items-center gap-2">
-              <TrendingUp size={18} /> Plano de Ação (Unidades)
-            </h3>
-            <div className="flex items-center gap-2">
-              {config.manualGaleChips && config.manualGaleChips.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleResetAllChips}
-                  className="px-2.5 py-1 text-[9px] font-black uppercase text-red-400 hover:text-red-300 bg-red-500/10 hover:bg-red-500/20 rounded-xl border border-red-500/10 flex items-center gap-1 transition-all cursor-pointer"
-                  title="Restaurar todos os valores para automático"
-                >
-                  <RotateCcw size={10} /> Resetar Todos
-                </button>
-              )}
-              <span className="px-2 py-0.5 rounded-full bg-[#c6a34f]/10 text-[8px] font-black uppercase text-[#c6a34f] border border-[#c6a34f]/20 flex items-center gap-1">
-                <Sparkles size={8} /> Em Unidades (u)
-              </span>
-            </div>
-          </div>
-
-          {/* Configuração de Coberturas Independentes */}
-          {/* Configuração de Coberturas Independentes */}
-          <div id="coberturas-config-panel" className="mb-4 p-4 rounded-2xl bg-black/40 border border-[#c6a34f]/20 flex flex-col gap-3">
-            <span className="text-[10px] font-extrabold uppercase text-[#c6a34f] tracking-widest flex items-center gap-1.5">
-              <Sparkles size={12} /> Configurar Coberturas
-            </span>
-            <div className="grid grid-cols-1 gap-3">
-              {isRoulette ? (
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-[9px] uppercase font-black text-zinc-400 tracking-wider">Unidades Zero</label>
-                  <div className="flex items-center gap-1.5 bg-black/50 border border-white/10 rounded-xl px-2.5 py-1.5 focus-within:border-[#c6a34f] transition-all">
-                    <input 
-                      id="input-units-zero"
-                      type="number"
-                      step="0.1"
-                      min="0"
-                      value={config.unitsZero !== undefined ? config.unitsZero : 1.0}
-                      onChange={(e) => onChange({ unitsZero: parseFloat(e.target.value) || 0 })}
-                      className="w-full bg-transparent border-none p-0 font-mono text-sm text-white focus:outline-none focus:ring-0"
-                    />
-                    <span className="text-[10px] text-zinc-500 font-bold font-mono">u</span>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-[9px] uppercase font-black text-zinc-400 tracking-wider">Unidades Tier (Empate)</label>
-                  <div className="flex items-center gap-1.5 bg-black/50 border border-white/10 rounded-xl px-2.5 py-1.5 focus-within:border-[#c6a34f] transition-all">
-                    <input 
-                      id="input-units-tier"
-                      type="number"
-                      step="0.1"
-                      min="0"
-                      value={config.unitsTier !== undefined ? config.unitsTier : 0.0}
-                      onChange={(e) => onChange({ unitsTier: parseFloat(e.target.value) || 0 })}
-                      className="w-full bg-transparent border-none p-0 font-mono text-sm text-white focus:outline-none focus:ring-0"
-                    />
-                    <span className="text-[10px] text-zinc-500 font-bold font-mono">u</span>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-          
-          <div className="flex-1 space-y-2.5 overflow-y-auto min-h-[600px] max-h-[850px] custom-scrollbar pr-2 mb-4">
-             {progressions.map((p, idx) => {
-                const isManual = p.isManual;
-                const levelIdx = idx;
-                
-                return (
-                 <div key={idx} className={`bg-black/40 border p-3 rounded-xl flex flex-col gap-2.5 group transition-all duration-300 ${isManual ? 'border-[#c6a34f]/40 bg-[#c6a34f]/5' : 'border-white/5 hover:border-[#c6a34f]/30'}`}>
-                   
-                   {/* Level Title and Exposure */}
-                   <div className="flex items-center justify-between">
-                     <div className="flex items-center gap-2">
-                       <div className={`w-6 h-6 rounded-lg flex items-center justify-center text-[10px] font-bold transition-all border ${
-                         isManual 
-                           ? 'bg-[#c6a34f]/20 border-[#c6a34f]/30 text-[#c6a34f]' 
-                           : 'bg-white/5 border-white/5 text-white/40'
-                       }`}>
-                         G{idx}
-                       </div>
-                       <div>
-                         <span className="text-[10px] font-bold uppercase text-white/30 tracking-wider">
-                           {idx === 0 ? 'Entrada Principal' : `Gale Nível ${idx}`}
-                         </span>
-                         {isManual && (
-                           <span className="ml-1 text-[8px] bg-[#c6a34f]/20 text-[#c6a34f] px-1 py-0.5 rounded uppercase font-black">
-                             Ajustado
-                           </span>
-                         )}
-                       </div>
-                     </div>
-                     
-                     <div className="text-right">
-                       <span className="text-[8px] uppercase text-white/20 font-bold tracking-wider block mb-0.5">Máx. Exposição</span>
-                       <span className="text-xs font-mono font-bold text-red-500/80">{(p.accumulated || 0).toFixed(1)} u</span>
-                     </div>
-                   </div>
-
-                   {/* Chip/Bet Interactive Controls */}
-                   <div className="grid grid-cols-12 gap-2 items-center bg-black/30 border border-white/5 p-1.5 rounded-lg">
-                     
-                     {/* Chip Field */}
-                     <div className="col-span-7 flex flex-col gap-0.5">
-                       <span className="text-[8px] uppercase font-bold tracking-wider text-white/40">Ficha p/ Número</span>
-                       <div className="flex items-center gap-1">
-                         <input 
-                           type="number"
-                           step="0.5"
-                           min="0.1"
-                           value={p.chipValue || ''}
-                           onChange={(e) => handleChipValueChange(levelIdx, e.target.value)}
-                           className="w-full bg-black/50 border border-white/10 rounded px-1.5 py-0.5 text-xs font-mono text-white focus:border-[#c6a34f] focus:ring-1 focus:ring-[#c6a34f] outline-none"
-                         />
-                         <span className="text-[10px] font-mono text-white/60 font-bold">u</span>
-                       </div>
-                     </div>
-
-                     {/* Adjustment buttons */}
-                     <div className="col-span-5 flex items-center justify-end gap-1">
-                       <button
-                         type="button"
-                         onClick={() => handleAdjustChipValue(levelIdx, -0.5)}
-                         className="p-1 rounded bg-white/5 border border-white/10 text-white/60 hover:text-white hover:bg-white/10 hover:border-white/20 active:scale-95 transition-all cursor-pointer text-[9px] font-mono"
-                         title="Diminuir 0,5 u"
-                       >
-                         -0.5u
-                       </button>
-                       <button
-                         type="button"
-                         onClick={() => handleAdjustChipValue(levelIdx, 0.5)}
-                         className="p-1 rounded bg-white/5 border border-white/10 text-white/60 hover:text-white hover:bg-white/10 hover:border-white/20 active:scale-95 transition-all cursor-pointer text-[9px] font-mono"
-                         title="Aumentar 0,5 u"
-                       >
-                         +0.5u
-                       </button>
-                       {isManual && (
-                         <button
-                           type="button"
-                           onClick={() => handleResetChip(levelIdx)}
-                           className="p-1 rounded bg-red-500/10 border border-red-500/20 text-red-400 hover:text-red-300 hover:bg-red-500/20 active:scale-95 transition-all cursor-pointer"
-                           title="Restaurar Progressão Automática"
-                         >
-                           <RotateCcw size={10} />
-                         </button>
-                       )}
-                     </div>
-                   </div>
-
-                   {/* Sub-summaries: Total Bet & Profit */}
-                   <div className="flex items-center justify-between text-[10px] px-1 text-white/40 border-t border-white/5 pt-2">
-                     <span className="font-medium">Aposta Total: <strong className="text-white font-mono">{p.bet.toFixed(1)} u</strong></span>
-                     <span className={`font-mono font-semibold ${p.profit >= 0 ? 'text-green-500' : 'text-red-500/70'}`}>
-                       Retorno: {p.profit >= 0 ? '+' : ''}{p.profit.toFixed(1)} u
-                     </span>
-                   </div>
-
-                   {p.protection > 0 && (
-                     <div className="flex items-center justify-between border-t border-white/5 pt-2 text-[10px]">
-                       <div className="flex items-center gap-1.5 text-amber-500/80 font-medium">
-                         <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
-                         <span>Proteção ({isRoulette ? 'Zero / Tier' : 'Empate'}):</span>
-                       </div>
-                       <div className="font-mono text-amber-400">{p.protection.toFixed(1)} u</div>
-                     </div>
-                   )}
-
-                   {p.protection > 0 && (
-                     <div className="flex items-center justify-between text-[10px] text-white/40 border-t border-white/5 pt-1.5 px-2 bg-white/[0.01] rounded">
-                       <span>Total do Nível: <strong className="text-white font-mono">{p.totalBet.toFixed(1)} u</strong></span>
-                       {p.protectionProfit > 0 && (
-                         <span className="text-green-500/80 font-semibold">Lucro Prot.: <strong className="font-mono text-green-400">+{p.protectionProfit.toFixed(1)} u</strong></span>
-                       )}
-                     </div>
-                   )}
-                 </div>
-               );
-             })}
-          </div>
-
-          <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-3">
-             <div className="flex justify-between items-center text-[10px] uppercase font-bold text-white/40">
-                <span>Metas Calculadas</span>
-                <span className="text-white/20">{config.profile === RiskProfile.CUSTOM ? 'Manual' : 'Automático'}</span>
-             </div>
-             <div className="grid grid-cols-2 gap-2">
-                <div className="p-2 rounded-lg bg-black/40 border border-white/5">
-                   <div className="text-[8px] text-green-500/60 uppercase font-bold">Stop Win</div>
-                   <div className="text-lg font-mono text-green-500">R$ {(bankroll.stopWin || 0).toFixed(2).replace('.', ',')}</div>
-                </div>
-                <div className="p-2 rounded-lg bg-black/40 border border-white/5">
-                   <div className="text-[8px] text-red-500/60 uppercase font-bold">Stop Loss</div>
-                   <div className="text-lg font-mono text-red-500">R$ {(bankroll.stopLoss || 0).toFixed(2).replace('.', ',')}</div>
-                </div>
-             </div>
-             <p className="text-[9px] text-white/30 italic text-center leading-relaxed">
-               As progressões de gestão são calculadas em <strong className="text-[#c6a34f]">Unidades (u)</strong>. Ao operar na mesa do baccarat, os valores em R$ de cada nível serão automaticamente calculados multiplicando as unidades pelo valor da ficha base selecionada por você.
-             </p>
-          </div>
-
-          
         </div>
       </div>
 

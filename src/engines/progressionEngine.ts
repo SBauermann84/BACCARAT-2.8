@@ -13,7 +13,9 @@ export const getOptimalChipSize = (
 ): number => {
   const N = Math.max(1, positionCount);
   if (isBaccarat) {
-    let bet = targetBaseBet && targetBaseBet > 0 ? targetBaseBet : 1.0;
+    let bet = minChip !== undefined && minChip > 0
+      ? minChip
+      : (targetBaseBet && targetBaseBet > 0 ? targetBaseBet : 1.0);
     if (minBet !== undefined && minBet > 0 && bet < minBet) bet = minBet;
     if (maxBet !== undefined && maxBet > 0 && bet > maxBet) bet = maxBet;
     return Number(bet.toFixed(2));
@@ -30,20 +32,69 @@ export const getOptimalChipSize = (
   return Number(chip.toFixed(2));
 };
 
+export const MAX_MANAGEMENT_LEVELS = 100;
+
+export const clampManagementLevels = (levels?: number): number => {
+  const num = Number(levels);
+  if (levels === undefined || levels === null || isNaN(num)) return 10;
+  return Math.max(0, Math.min(MAX_MANAGEMENT_LEVELS, Math.floor(num)));
+};
+
+export const safeRoundMoney = (val: number): number => {
+  if (!Number.isFinite(val)) return Number.MAX_SAFE_INTEGER;
+  if (Math.abs(val) < 1e12) return Number(val.toFixed(2));
+  return Math.round(val);
+};
+
 export const generateFibonacciSequence = (length: number): number[] => {
+  const targetLen = Math.max(2, length);
   const seq = [1, 1];
-  for (let i = 2; i < length; i++) {
+  for (let i = 2; i < targetLen; i++) {
     seq.push(seq[i - 1] + seq[i - 2]);
   }
   return seq;
 };
 
 export const generatePadovanSequence = (length: number): number[] => {
+  const targetLen = Math.max(3, length);
   const seq = [1, 1, 1];
-  for (let i = 3; i < length; i++) {
+  for (let i = 3; i < targetLen; i++) {
     seq.push(seq[i - 2] + seq[i - 3]);
   }
   return seq;
+};
+
+export const generateStar22Sequence = (length: number): number[] => {
+  const targetLen = Math.max(4, length);
+  const seq = [1, 1, 2, 2];
+  for (let i = 4; i < targetLen; i++) {
+    seq.push(seq[i - 2] + seq[i - 3]);
+  }
+  return seq;
+};
+
+export const generateStar20Sequence = (length: number): number[] => {
+  const targetLen = Math.max(12, length);
+  const seq = [1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5];
+  for (let i = 12; i < targetLen; i++) {
+    seq.push(seq[i - 2] + seq[i - 3]);
+  }
+  return seq;
+};
+
+export const getProtectionUnitsForConfig = (
+  config?: ManagementConfig,
+  isBaccarat: boolean = true
+): number => {
+  if (!config) return 0;
+  if (isBaccarat) {
+    if (!config.coverTie) return 0;
+    const val = config.unitsTier;
+    return val !== undefined && Number.isFinite(val) && val > 0 ? val : 0;
+  }
+  if (!config.coverZero) return 0;
+  const val = config.unitsZero;
+  return val !== undefined && Number.isFinite(val) && val > 0 ? val : 1.0;
 };
 
 export interface ProgressionState {
@@ -57,28 +108,46 @@ export interface ProgressionState {
   cycleProfit?: number;
   cycleLoss?: number;
   sequenceBaseBet?: number;
+  systemUnits?: number;
+  dutchBlockRounds?: number;
+  dutchBlockProfit?: number;
+  labouchereLossSteps?: number;
 }
 
 export const getInitialProgressionState = (config: ManagementConfig, positionCount?: number): Required<ProgressionState> => {
   const isBaccarat = config.gameTarget === GameType.BACCARAT;
   const N = positionCount || (isBaccarat ? 1 : 11);
   const initialChip = getOptimalChipSize(
-    config.initialBet || (isBaccarat ? 0.20 : 0.10),
+    config.initialBet || (isBaccarat ? 1.00 : 0.10),
     N,
     isBaccarat,
     config.minBet,
     config.maxBet,
     config.minChip
   );
-  let initialBet = Number((initialChip * N).toFixed(2));
+  const initialBet = safeRoundMoney(initialChip * N);
   const startBet = initialBet;
 
   const defaultLabSequence = (config.customLabouchereSequence && config.customLabouchereSequence.length > 0)
-    ? config.customLabouchereSequence.map(v => v * (isBaccarat ? 1 : initialChip))
-    : [initialBet, initialBet * 2, initialBet * 3];
+    ? config.customLabouchereSequence.map(v => safeRoundMoney(v * startBet))
+    : [initialBet, safeRoundMoney(initialBet * 2), safeRoundMoney(initialBet * 3)];
+
+  let initialModeBet = startBet;
+  if (config.mode === ManagementMode.LABOUCHERE) {
+    initialModeBet = defaultLabSequence.length === 1
+      ? defaultLabSequence[0]
+      : safeRoundMoney(defaultLabSequence[0] + defaultLabSequence[defaultLabSequence.length - 1]);
+  } else if (config.mode === ManagementMode.KELLY_CRITERION) {
+    const startingBankroll = (config as any).initialBalance && (config as any).initialBalance > 0
+      ? (config as any).initialBalance
+      : Math.max(1000, initialBet * 100);
+    initialModeBet = safeRoundMoney(Math.max(initialBet, startingBankroll * 0.02));
+    if (config.minBet !== undefined && config.minBet > 0) initialModeBet = Math.max(config.minBet, initialModeBet);
+    if (config.maxBet !== undefined && config.maxBet > 0) initialModeBet = Math.min(config.maxBet, initialModeBet);
+  }
 
   return {
-    currentBetSize: startBet,
+    currentBetSize: initialModeBet,
     consecutiveWins: 0,
     currentLevel: 0,
     fibIndex: 0,
@@ -87,7 +156,11 @@ export const getInitialProgressionState = (config: ManagementConfig, positionCou
     labouchereList: defaultLabSequence,
     cycleProfit: 0,
     cycleLoss: 0,
-    sequenceBaseBet: startBet
+    sequenceBaseBet: startBet,
+    systemUnits: 1,
+    dutchBlockRounds: 0,
+    dutchBlockProfit: 0,
+    labouchereLossSteps: 0
   };
 };
 
@@ -101,6 +174,9 @@ export const calculateCumulativeGaleLoss = (
 ): number => {
   const isBaccarat = config.gameTarget === GameType.BACCARAT;
   const baseChip = config.minChip && config.minChip > 0 ? config.minChip : (config.initialBet && config.initialBet > 0 ? config.initialBet : (isBaccarat ? 1.00 : 0.10));
+  const optimalBaccaratChip = isBaccarat
+    ? getOptimalChipSize(config.initialBet || 1.00, 1, true, config.minBet, config.maxBet, config.minChip)
+    : baseChip;
   
   let N = 1;
   if (positionCount !== undefined && positionCount > 0) {
@@ -113,84 +189,119 @@ export const calculateCumulativeGaleLoss = (
     N = 24; // Default to 24 numbers for roulette coverage
   }
 
-  const levelsCount = config.levels !== undefined && !isNaN(Number(config.levels)) && Number(config.levels) >= 0 ? Number(config.levels) : 10;
-  const multiplier = config.multiplier || 2;
-  const fibSequence = generateFibonacciSequence(Math.max(30, levelsCount + 5));
-  const padovanSequence = generatePadovanSequence(Math.max(30, levelsCount + 5));
-  const star22Seq = [1, 1, 2, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
-  const star20Seq = [1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
+  const levelsCount = clampManagementLevels(config.levels);
+  const multiplier = 2;
+  const seqLen = Math.max(105, levelsCount + 5);
+  const fibSequence = generateFibonacciSequence(seqLen);
+  const padovanSequence = generatePadovanSequence(seqLen);
+  const star22Seq = generateStar22Sequence(seqLen);
+  const star20Seq = generateStar20Sequence(seqLen);
+
+  // Positive progressions & Fixed Bet risk 1 unit per losing round
+  if (
+    config.mode === ManagementMode.FIXED ||
+    config.mode === ManagementMode.SOROS ||
+    config.mode === ManagementMode.REVERSE_MARTINGALE ||
+    config.mode === ManagementMode.SYSTEM_1326
+  ) {
+    const unitChip = isBaccarat ? optimalBaccaratChip : baseChip;
+    const stepBase = safeRoundMoney(unitChip * N);
+    const roundsRisked = config.mode === ManagementMode.FIXED
+      ? levelsCount + 1
+      : Math.max(1, levelsCount || 1);
+    const protUnits = getProtectionUnitsForConfig(config, isBaccarat);
+    let totalFlat = 0;
+    for (let i = 0; i < roundsRisked; i++) {
+      let mainStep = stepBase;
+      if (config.minBet !== undefined && config.minBet > 0) mainStep = Math.max(config.minBet, mainStep);
+      if (config.maxBet !== undefined && config.maxBet > 0) mainStep = Math.min(config.maxBet, mainStep);
+      const protectionBet = protUnits > 0
+        ? safeRoundMoney((isBaccarat ? mainStep : unitChip) * protUnits)
+        : 0;
+      totalFlat += mainStep + protectionBet;
+    }
+    return safeRoundMoney(totalFlat);
+  }
+
+  if (config.mode === ManagementMode.KELLY_CRITERION) {
+    const unitChip = isBaccarat ? optimalBaccaratChip : baseChip;
+    const minUnitBet = safeRoundMoney(unitChip * N);
+    let simBal = initialBalance > 0 ? initialBalance : 1000;
+    const protUnits = getProtectionUnitsForConfig(config, isBaccarat);
+    let totalKellyLoss = 0;
+    for (let i = 0; i <= levelsCount; i++) {
+      let kellyMain = safeRoundMoney(Math.max(minUnitBet, simBal * 0.02));
+      if (config.minBet !== undefined && config.minBet > 0) kellyMain = Math.max(config.minBet, kellyMain);
+      if (config.maxBet !== undefined && config.maxBet > 0) kellyMain = Math.min(config.maxBet, kellyMain);
+      const protBet = protUnits > 0 ? safeRoundMoney((kellyMain / N) * protUnits) : 0;
+      const totalStep = kellyMain + protBet;
+      totalKellyLoss += totalStep;
+      simBal = Math.max(minUnitBet, simBal - totalStep);
+    }
+    return safeRoundMoney(totalKellyLoss);
+  }
 
   let totalInvested = 0;
-  let labList = [1, 2, 3];
+  let labList = (config.customLabouchereSequence && config.customLabouchereSequence.length > 0)
+    ? [...config.customLabouchereSequence]
+    : [1, 2, 3];
+
+  const effectiveBaseUnit = isBaccarat ? optimalBaccaratChip : baseChip;
 
   // Sum from level 0 (Base Entry) up to levelsCount (Gales)
   for (let i = 0; i <= levelsCount; i++) {
     let units = 1.0;
 
-    const hasManual = config.manualGaleChips && config.manualGaleChips[i] !== undefined && config.manualGaleChips[i] !== null && config.manualGaleChips[i] > 0;
-
-    if (hasManual) {
-      units = config.manualGaleChips![i];
-    } else {
-      switch (config.mode) {
-        case ManagementMode.MARTINGALE:
-        case ManagementMode.SOROS:
-          units = Math.pow(multiplier, i);
-          break;
-        case ManagementMode.FIBONACCI:
-          units = fibSequence[i] || fibSequence[fibSequence.length - 1];
-          break;
-        case ManagementMode.FIXED:
-        case ManagementMode.OSCARS_GRIND:
-        case ManagementMode.REVERSE_MARTINGALE:
-        case ManagementMode.SYSTEM_1326:
-        case ManagementMode.KELLY_CRITERION:
-          units = 1.0;
-          break;
-        case ManagementMode.CYCLIC: {
-          const cycle = [1, 2, 4, 8, 16];
-          units = cycle[i % cycle.length] || 1;
-          break;
-        }
-        case ManagementMode.SISTEMA_2_GANHOS:
-        case ManagementMode.D_ALEMBERT:
-        case ManagementMode.NIVEL_FIXO_RECUPERACAO:
-          units = 1 + i;
-          break;
-        case ManagementMode.SISTEMA_2U_REC1:
-          units = 1 + 2 * i;
-          break;
-        case ManagementMode.STAR_2_2: {
-          units = i < star22Seq.length ? star22Seq[i] : star22Seq[star22Seq.length - 1];
-          break;
-        }
-        case ManagementMode.STAR_2_0: {
-          units = i < star20Seq.length ? star20Seq[i] : star20Seq[star20Seq.length - 1];
-          break;
-        }
-        case ManagementMode.DUTCH: {
-          const dutchIdx = Math.floor(i / 3);
-          units = 1 + dutchIdx * 2;
-          break;
-        }
-        case ManagementMode.PADOVAN: {
-          units = i < padovanSequence.length ? padovanSequence[i] : padovanSequence[padovanSequence.length - 1];
-          break;
-        }
-        case ManagementMode.LABOUCHERE: {
-          if (labList.length === 0) labList = [1, 2, 3];
-          units = labList.length === 1 ? labList[0] : labList[0] + labList[labList.length - 1];
-          labList.push(units);
-          break;
-        }
-        default:
-          units = 1 + i;
-          break;
+    switch (config.mode) {
+      case ManagementMode.MARTINGALE:
+        units = Math.pow(multiplier, i);
+        break;
+      case ManagementMode.FIBONACCI:
+        units = fibSequence[i] || fibSequence[fibSequence.length - 1];
+        break;
+      case ManagementMode.OSCARS_GRIND:
+        units = 1.0; // Maintains 1u on consecutive losses
+        break;
+      case ManagementMode.CYCLIC: {
+        const cycle = [1, 2, 4, 8, 16];
+        units = cycle[i % cycle.length] || 1;
+        break;
       }
+      case ManagementMode.SISTEMA_2_GANHOS:
+      case ManagementMode.D_ALEMBERT:
+      case ManagementMode.NIVEL_FIXO_RECUPERACAO:
+        units = 1 + i;
+        break;
+      case ManagementMode.SISTEMA_2U_REC1:
+        units = 1 + 2 * i;
+        break;
+      case ManagementMode.STAR_2_2:
+        units = star22Seq[i] || star22Seq[star22Seq.length - 1];
+        break;
+      case ManagementMode.STAR_2_0:
+        units = star20Seq[i] || star20Seq[star20Seq.length - 1];
+        break;
+      case ManagementMode.DUTCH: {
+        const dutchIdx = Math.floor(i / 3);
+        units = 1 + dutchIdx * 2;
+        break;
+      }
+      case ManagementMode.PADOVAN:
+        units = padovanSequence[i] || padovanSequence[padovanSequence.length - 1];
+        break;
+      case ManagementMode.LABOUCHERE: {
+        if (labList.length === 0) labList = [1, 2, 3];
+        units = labList.length === 1 ? labList[0] : labList[0] + labList[labList.length - 1];
+        labList.push(units);
+        break;
+      }
+      default:
+        units = 1 + i;
+        break;
     }
 
-    const levelChipValue = Number((baseChip * units).toFixed(2));
-    let mainBet = Number((levelChipValue * N).toFixed(2));
+    const levelChipValue = safeRoundMoney(effectiveBaseUnit * units);
+    let mainBet = safeRoundMoney(levelChipValue * N);
 
     if (config.minBet !== undefined && config.minBet > 0) {
       mainBet = Math.max(config.minBet, mainBet);
@@ -199,18 +310,16 @@ export const calculateCumulativeGaleLoss = (
       mainBet = Math.min(config.maxBet, mainBet);
     }
 
-    let protectionBet = 0;
-    if (!isBaccarat && config.coverZero) {
-      protectionBet = Number((levelChipValue * (config.unitsZero !== undefined ? config.unitsZero : 1.0)).toFixed(2));
-    } else if (isBaccarat && config.coverTie) {
-      protectionBet = Number((levelChipValue * (config.unitsTier !== undefined ? config.unitsTier : 1.0)).toFixed(2));
-    }
+    const protUnits = getProtectionUnitsForConfig(config, isBaccarat);
+    const protectionBet = protUnits > 0
+      ? safeRoundMoney(levelChipValue * protUnits)
+      : 0;
 
     const totalStepBet = mainBet + protectionBet;
     totalInvested += totalStepBet;
   }
 
-  return Number(totalInvested.toFixed(2));
+  return safeRoundMoney(totalInvested);
 };
 
 export const calculatePayoutRatioForEntry = (entry: string | undefined, sig?: any): number | undefined => {
@@ -302,7 +411,18 @@ export const calculatePayoutRatioForEntry = (entry: string | undefined, sig?: an
     return 2.0;
   }
 
-  // 6. 1:1 simple chances
+  // 6. Baccarat entries (Tie 8:1, Banker 0.95:1, Player 1:1)
+  if (ent === 'tie' || ent === 'empate' || ent === 'tier' || ent === 't') {
+    return 8.0;
+  }
+  if (ent === 'banker' || ent === 'banca' || ent === 'banqueiro' || ent === 'b') {
+    return 0.95;
+  }
+  if (ent === 'player' || ent === 'jogador' || ent === 'p') {
+    return 1.0;
+  }
+
+  // 7. 1:1 simple chances
   if (
     ent === 'odd' || ent === 'even' || ent === 'red' || ent === 'black' || ent === 'high' || ent === 'low' ||
     ent === 'ímpar' || ent === 'impar' || ent === 'par' || ent === 'vermelho' || ent === 'preto' || ent === 'maior' || ent === 'menor'
@@ -310,7 +430,7 @@ export const calculatePayoutRatioForEntry = (entry: string | undefined, sig?: an
     return 1.0;
   }
 
-  // 7. General fallback for Plenos / Numbers list
+  // 8. General fallback for Plenos / Numbers list
   if (sig && sig.entryNumbers && Array.isArray(sig.entryNumbers) && sig.entryNumbers.length > 0 && isTerminalOrPleno) {
     const N = sig.entryNumbers.length;
     if (N > 0 && N < 36) {
@@ -380,7 +500,7 @@ export const calculateRecoveryBet = (
 export const updateProgressionState = (
   state: Required<ProgressionState>,
   win: boolean | undefined,
-  profit: number,
+  profit: number | undefined,
   config: ManagementConfig,
   positionCount?: number,
   overrideInitialChip?: number,
@@ -388,51 +508,65 @@ export const updateProgressionState = (
 ): Required<ProgressionState> => {
   const isBaccarat = config.gameTarget === GameType.BACCARAT;
   const N = positionCount || (isBaccarat ? 1 : 11);
-  const initialChip = overrideInitialChip !== undefined 
-    ? overrideInitialChip 
+  const initialChip = overrideInitialChip !== undefined
+    ? overrideInitialChip
     : getOptimalChipSize(
-        config.initialBet || (isBaccarat ? 0.20 : 0.10),
+        config.initialBet || (isBaccarat ? 1.00 : 0.10),
         N,
         isBaccarat,
         config.minBet,
         config.maxBet,
         config.minChip
       );
-  let initialBet = Number((initialChip * N).toFixed(2));
-  const levelsCount = config.levels !== undefined && !isNaN(Number(config.levels)) && Number(config.levels) >= 0 ? Number(config.levels) : 10;
-  const fibSequence = generateFibonacciSequence(Math.max(30, levelsCount + 5));
-  const padovanSequence = generatePadovanSequence(Math.max(30, levelsCount + 5));
-  const star22Seq = [1, 1, 2, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
-  const star20Seq = [1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
+  const initialBet = safeRoundMoney(initialChip * N);
+  const levelsCount = clampManagementLevels(config.levels);
+  const multiplier = 2;
+  const seqLen = Math.max(105, levelsCount + 5);
+  const fibSequence = generateFibonacciSequence(seqLen);
+  const padovanSequence = generatePadovanSequence(seqLen);
+  const star22Seq = generateStar22Sequence(seqLen);
+  const star20Seq = generateStar20Sequence(seqLen);
 
   let currentBet = state.currentBetSize;
   let consecutiveWins = state.consecutiveWins;
   let currentLevel = state.currentLevel;
   let fibIndex = state.fibIndex;
-  let runningProfit = state.runningProfit + profit;
-  let maxRunningProfit = state.maxRunningProfit;
-  const defaultLabSequence = (config.customLabouchereSequence && config.customLabouchereSequence.length > 0)
-    ? config.customLabouchereSequence.map(v => v * (isBaccarat ? 1 : initialChip))
-    : [initialBet, initialBet * 2, initialBet * 3];
 
-  let labouchereList = (state.labouchereList && state.labouchereList.length > 0) 
-    ? [...state.labouchereList] 
-    : defaultLabSequence;
-  let cycleProfit = state.cycleProfit !== undefined ? state.cycleProfit : 0;
-  let cycleLoss = state.cycleLoss !== undefined ? state.cycleLoss : 0;
+  const effectiveProfit = profit !== undefined
+    ? profit
+    : (win === true ? currentBet * (targetPayoutRatio ?? 1) : (win === false ? -currentBet : 0));
 
-  let sequenceBaseBet = state.sequenceBaseBet !== undefined ? state.sequenceBaseBet : state.currentBetSize;
-  if (state.currentLevel === 0) {
-    sequenceBaseBet = state.currentBetSize;
+  let runningProfit = (state.runningProfit || 0) + effectiveProfit;
+  let maxRunningProfit = state.maxRunningProfit || 0;
+
+  let sequenceBaseBet = state.sequenceBaseBet !== undefined && state.sequenceBaseBet > 0
+    ? state.sequenceBaseBet
+    : state.currentBetSize;
+  if (state.currentLevel === 0 && (state.consecutiveWins || 0) === 0 && (state.dutchBlockRounds || 0) === 0) {
+    sequenceBaseBet = state.currentBetSize > 0 ? state.currentBetSize : initialBet;
   }
 
-  const prevMaxRunningProfit = maxRunningProfit;
+  const getDefaultLabSequence = (baseUnit: number) =>
+    (config.customLabouchereSequence && config.customLabouchereSequence.length > 0)
+      ? config.customLabouchereSequence.map(v => safeRoundMoney(v * baseUnit))
+      : [baseUnit, safeRoundMoney(baseUnit * 2), safeRoundMoney(baseUnit * 3)];
+
+  let labouchereList = (state.labouchereList && state.labouchereList.length > 0)
+    ? [...state.labouchereList]
+    : getDefaultLabSequence(sequenceBaseBet);
+  let cycleProfit = state.cycleProfit !== undefined ? state.cycleProfit : 0;
+  let cycleLoss = state.cycleLoss !== undefined ? state.cycleLoss : 0;
+  let systemUnits = state.systemUnits !== undefined && state.systemUnits >= 1 ? state.systemUnits : 1;
+  let dutchBlockRounds = state.dutchBlockRounds !== undefined ? state.dutchBlockRounds : 0;
+  let dutchBlockProfit = state.dutchBlockProfit !== undefined ? state.dutchBlockProfit : 0;
+  let labouchereLossSteps = state.labouchereLossSteps !== undefined ? state.labouchereLossSteps : 0;
+
   if (runningProfit > maxRunningProfit) {
     maxRunningProfit = runningProfit;
   }
 
   // Handle Tie / Push (bet refunded, no win and no loss)
-  if (win === undefined || (profit === 0 && isBaccarat)) {
+  if (win === undefined || (effectiveProfit === 0 && isBaccarat)) {
     return {
       currentBetSize: currentBet,
       consecutiveWins,
@@ -443,449 +577,531 @@ export const updateProgressionState = (
       labouchereList,
       cycleProfit,
       cycleLoss,
-      sequenceBaseBet
+      sequenceBaseBet,
+      systemUnits,
+      dutchBlockRounds,
+      dutchBlockProfit,
+      labouchereLossSteps
     };
   }
 
-  // Track loss sequences
-  if (win === false) {
-    const lostAmount = profit < 0 ? Math.abs(profit) : currentBet;
-    cycleLoss += lostAmount;
-    currentLevel += 1;
-  } else if (win === true) {
-    const wonAmount = profit > 0 ? profit : 0;
-    if (config.mode === ManagementMode.MARTINGALE) {
-      cycleLoss = 0;
-      currentLevel = 0;
-    } else {
-      cycleLoss = Math.max(0, cycleLoss - wonAmount);
-      if (cycleLoss === 0) {
-        currentLevel = 0;
-      }
-    }
-  }
+  const lostAmount = win === false ? (effectiveProfit < 0 ? Math.abs(effectiveProfit) : currentBet) : 0;
+  const wonAmount = win === true ? (effectiveProfit > 0 ? effectiveProfit : currentBet * (targetPayoutRatio ?? 1)) : 0;
 
-  // Detect recovery: if a recovery/defensive progression mode has achieved/exceeded the previous session peak
-  // or is in net positive territory for the session, reset the progression to its safe starting parameters.
-  const isRecoveryMode = [
-    ManagementMode.MARTINGALE,
-    ManagementMode.FIBONACCI,
-    ManagementMode.D_ALEMBERT,
-    ManagementMode.CYCLIC,
-    ManagementMode.SISTEMA_2_GANHOS,
-    ManagementMode.SISTEMA_2U_REC1,
-    ManagementMode.OSCARS_GRIND,
-    ManagementMode.LABOUCHERE,
-    ManagementMode.NIVEL_FIXO_RECUPERACAO,
-    ManagementMode.STAR_2_2,
-    ManagementMode.STAR_2_0,
-    ManagementMode.DUTCH,
-    ManagementMode.PADOVAN
-  ].includes(config.mode);
-
-  const hasRecovered = isRecoveryMode && (runningProfit >= maxRunningProfit || cycleLoss === 0);
-
-  if (hasRecovered) {
+  if (config.mode === ManagementMode.FIXED) {
     currentBet = initialBet;
     currentLevel = 0;
     consecutiveWins = 0;
-    fibIndex = 0;
     cycleLoss = 0;
     cycleProfit = 0;
-    labouchereList = [initialBet, initialBet * 2, initialBet * 3];
-  } else {
-    if (config.mode === ManagementMode.FIXED) {
+  }
+  else if (config.mode === ManagementMode.MARTINGALE) {
+    // Original Martingale: Start at 1U base bet, double (2x) after every loss up to configured max levels,
+    // and reset immediately to 1U base bet upon any win (recovering all accumulated losses + 1U net profit).
+    if (win === true) {
       currentBet = initialBet;
       currentLevel = 0;
-      consecutiveWins = 0;
       cycleLoss = 0;
-    }
-    else if (config.mode === ManagementMode.NIVEL_FIXO_RECUPERACAO) {
-      const incrementUnits = 1;
-      currentBet = sequenceBaseBet * (1 + currentLevel * incrementUnits);
       consecutiveWins = 0;
-    }
-    else if (config.mode === ManagementMode.SOROS) {
-      if (win === true) {
-        currentLevel += 1;
-        if (currentLevel >= levelsCount) {
-          currentBet = initialBet;
-          currentLevel = 0;
+    } else {
+      cycleLoss += lostAmount;
+      currentLevel += 1;
+      if (currentLevel > levelsCount) {
+        if (config.keepAtMaxGale) {
+          currentLevel = levelsCount;
+          currentBet = initialBet * Math.pow(2, currentLevel);
         } else {
-          currentBet = Math.round((currentBet * 2) / initialChip) * initialChip;
-        }
-      } else {
-        currentBet = initialBet;
-        currentLevel = 0;
-      }
-      consecutiveWins = 0;
-      cycleLoss = 0;
-    }
-    else if (config.mode === ManagementMode.MARTINGALE) {
-      if (cycleLoss > 0) {
-        if (currentLevel > levelsCount) {
-          currentBet = initialBet;
           currentLevel = 0;
           cycleLoss = 0;
-        } else {
-          const standardMartingaleBet = sequenceBaseBet * Math.pow(config.multiplier || 2, currentLevel);
-          const mathematicalRecoveryBet = calculateStrategyTotalRecoveryBet(cycleLoss, N, initialBet, initialChip, isBaccarat, config.multiplier || 2, currentLevel, targetPayoutRatio);
-          let finalRecBet = Math.max(standardMartingaleBet, mathematicalRecoveryBet);
-          
-          if (!isBaccarat && N > 1) {
-            const rawChip = finalRecBet / N;
-            const roundedUpChip = Math.ceil(Number((rawChip - 0.001).toFixed(4)) / initialChip) * initialChip;
-            finalRecBet = Number((roundedUpChip * N).toFixed(2));
-          }
-          currentBet = finalRecBet;
+          currentBet = initialBet;
         }
       } else {
-        currentBet = initialBet;
-        currentLevel = 0;
+        currentBet = initialBet * Math.pow(2, currentLevel);
       }
       consecutiveWins = 0;
     }
-    else if (config.mode === ManagementMode.FIBONACCI) {
-      if (win === false) {
-        fibIndex = (fibIndex || 0) + 1;
-        if (fibIndex > levelsCount || fibIndex >= fibSequence.length) {
+  }
+  else if (config.mode === ManagementMode.SOROS) {
+    // Classic Soros (Positive Progression): Compound bet + profit on win up to levelsCount; reset to 1U on loss.
+    if (win === true) {
+      currentLevel += 1;
+      if (levelsCount === 0 || currentLevel >= levelsCount) {
+        if (config.keepAtMaxGale && levelsCount > 0) {
+          currentLevel = levelsCount - 1;
+        } else {
+          currentBet = initialBet;
+          currentLevel = 0;
+        }
+      } else {
+        currentBet = currentBet + wonAmount;
+      }
+    } else {
+      currentBet = initialBet;
+      currentLevel = 0;
+    }
+    consecutiveWins = 0;
+    cycleLoss = 0;
+  }
+  else if (config.mode === ManagementMode.REVERSE_MARTINGALE) {
+    // Classic Reverse Martingale (Parlay): Multiply on consecutive wins up to levelsCount; reset on loss.
+    if (win === true) {
+      consecutiveWins += 1;
+      if (levelsCount === 0 || consecutiveWins >= levelsCount) {
+        if (config.keepAtMaxGale && levelsCount > 0) {
+          currentLevel = levelsCount - 1;
+          consecutiveWins = levelsCount - 1;
+          currentBet = sequenceBaseBet * Math.pow(multiplier, currentLevel);
+        } else {
+          currentBet = initialBet;
+          consecutiveWins = 0;
+          currentLevel = 0;
+        }
+      } else {
+        currentLevel = consecutiveWins;
+        currentBet = sequenceBaseBet * Math.pow(multiplier, currentLevel);
+      }
+    } else {
+      currentBet = initialBet;
+      consecutiveWins = 0;
+      currentLevel = 0;
+    }
+    cycleLoss = 0;
+  }
+  else if (config.mode === ManagementMode.SYSTEM_1326) {
+    // Classic 1-3-2-6 System respecting configured levelsCount (0..3+) and keepAtMaxGale
+    const cycle = [1, 3, 2, 6];
+    const maxStep = Math.min(3, levelsCount);
+    if (win === true) {
+      consecutiveWins += 1;
+      if (maxStep === 0 || consecutiveWins > maxStep) {
+        if (config.keepAtMaxGale && maxStep > 0) {
+          consecutiveWins = maxStep;
+          currentLevel = maxStep;
+          currentBet = sequenceBaseBet * cycle[maxStep];
+        } else {
+          consecutiveWins = 0;
+          currentLevel = 0;
+          currentBet = initialBet;
+        }
+      } else {
+        currentLevel = consecutiveWins;
+        currentBet = sequenceBaseBet * cycle[consecutiveWins];
+      }
+    } else {
+      consecutiveWins = 0;
+      currentLevel = 0;
+      currentBet = initialBet;
+    }
+    cycleLoss = 0;
+  }
+  else if (config.mode === ManagementMode.FIBONACCI) {
+    // Classic Fibonacci: +1 index on loss, -2 indices on win (min 0).
+    if (win === false) {
+      cycleLoss += lostAmount;
+      fibIndex = (fibIndex || 0) + 1;
+      if (fibIndex > levelsCount) {
+        if (config.keepAtMaxGale) {
+          fibIndex = levelsCount;
+        } else {
           fibIndex = 0;
-          currentBet = initialBet;
-          currentLevel = 0;
-        } else {
-          currentBet = sequenceBaseBet * fibSequence[fibIndex];
-          currentLevel = fibIndex;
+          cycleLoss = 0;
         }
-      } else {
-        fibIndex = Math.max(0, (fibIndex || 0) - 2);
-        currentBet = sequenceBaseBet * fibSequence[fibIndex];
-        currentLevel = fibIndex;
       }
-      consecutiveWins = 0;
+    } else {
+      cycleLoss = Math.max(0, cycleLoss - wonAmount);
+      fibIndex = Math.max(0, (fibIndex || 0) - 2);
+      if (fibIndex === 0) {
+        cycleLoss = 0;
+      }
     }
-    else if (config.mode === ManagementMode.D_ALEMBERT) {
-      if (win === false) {
-        if (currentLevel > levelsCount) {
-          currentBet = initialBet;
-          currentLevel = 0;
+    currentLevel = fibIndex;
+    currentBet = (currentLevel === 0 ? initialBet : sequenceBaseBet) * (fibSequence[fibIndex] || 1);
+    consecutiveWins = 0;
+  }
+  else if (config.mode === ManagementMode.D_ALEMBERT) {
+    // Classic D'Alembert: +1U on loss, -1U on win (min 1U).
+    if (win === false) {
+      cycleLoss += lostAmount;
+      currentLevel += 1;
+      if (currentLevel > levelsCount) {
+        if (config.keepAtMaxGale) {
+          currentLevel = levelsCount;
         } else {
-          currentBet = sequenceBaseBet * (1 + currentLevel);
+          currentLevel = 0;
+          cycleLoss = 0;
         }
-      } else {
-        currentLevel = Math.max(0, currentLevel - 1);
-        currentBet = sequenceBaseBet * (1 + currentLevel);
       }
-      consecutiveWins = 0;
+    } else {
+      cycleLoss = Math.max(0, cycleLoss - wonAmount);
+      currentLevel = Math.max(0, currentLevel - 1);
+      if (currentLevel === 0) {
+        cycleLoss = 0;
+      }
     }
-    else if (config.mode === ManagementMode.CYCLIC) {
-      const cycle = [1, 2, 4, 8, 16];
-      if (win === false) {
-        if (currentLevel > levelsCount) {
-          currentLevel = 0;
-          currentBet = initialBet;
-        } else {
+    currentBet = (currentLevel === 0 ? initialBet : sequenceBaseBet) * (1 + currentLevel);
+    consecutiveWins = 0;
+  }
+  else if (config.mode === ManagementMode.CYCLIC) {
+    // Classic Cyclic: Advance through [1, 2, 4, 8, 16] on loss up to levelsCount; reset on any win.
+    const cycle = [1, 2, 4, 8, 16];
+    if (win === false) {
+      cycleLoss += lostAmount;
+      currentLevel += 1;
+      if (currentLevel > levelsCount) {
+        if (config.keepAtMaxGale) {
+          currentLevel = levelsCount;
           currentBet = sequenceBaseBet * (cycle[currentLevel % cycle.length] || 1);
+        } else {
+          currentLevel = 0;
+          cycleLoss = 0;
+          currentBet = initialBet;
         }
       } else {
-        currentLevel = 0;
-        currentBet = initialBet;
+        currentBet = sequenceBaseBet * (cycle[currentLevel % cycle.length] || 1);
       }
-      consecutiveWins = 0;
+    } else {
+      currentLevel = 0;
+      cycleLoss = 0;
+      currentBet = initialBet;
     }
-    else if (config.mode === ManagementMode.SISTEMA_2_GANHOS) {
-      if (win === false) {
-        if (currentLevel > levelsCount) {
-          currentBet = initialBet;
-          currentLevel = 0;
+    consecutiveWins = 0;
+  }
+  else if (config.mode === ManagementMode.SISTEMA_2_GANHOS) {
+    // Sistema 2 Ganhos: +1U on loss; hold bet on 1st win; -1U on 2 consecutive wins.
+    if (win === false) {
+      cycleLoss += lostAmount;
+      consecutiveWins = 0;
+      currentLevel += 1;
+      if (currentLevel > levelsCount) {
+        if (config.keepAtMaxGale) {
+          currentLevel = levelsCount;
         } else {
-          currentBet = sequenceBaseBet * (1 + currentLevel);
+          currentLevel = 0;
+          cycleLoss = 0;
         }
+      }
+      currentBet = (currentLevel === 0 ? initialBet : sequenceBaseBet) * (1 + currentLevel);
+    } else {
+      cycleLoss = Math.max(0, cycleLoss - wonAmount);
+      if (currentLevel === 0) {
         consecutiveWins = 0;
+        currentBet = initialBet;
       } else {
         consecutiveWins += 1;
         if (consecutiveWins >= 2) {
           currentLevel = Math.max(0, currentLevel - 1);
-          currentBet = sequenceBaseBet * (1 + currentLevel);
           consecutiveWins = 0;
+          if (currentLevel === 0) cycleLoss = 0;
         }
+        currentBet = (currentLevel === 0 ? initialBet : sequenceBaseBet) * (1 + currentLevel);
       }
     }
-    else if (config.mode === ManagementMode.SISTEMA_2U_REC1) {
-      if (win === false) {
-        if (currentLevel > levelsCount) {
-          currentBet = initialBet;
-          currentLevel = 0;
+  }
+  else if (config.mode === ManagementMode.SISTEMA_2U_REC1) {
+    // Sistema +2U / -1U: Loss adds +2U, Win subtracts -1U (minimum 1U).
+    const maxUnits = 1 + 2 * levelsCount;
+    if (win === false) {
+      cycleLoss += lostAmount;
+      const nextUnits = systemUnits + 2;
+      if (nextUnits > maxUnits) {
+        if (config.keepAtMaxGale) {
+          systemUnits = maxUnits;
         } else {
-          currentBet = sequenceBaseBet * (1 + 2 * currentLevel);
+          systemUnits = 1;
+          cycleLoss = 0;
         }
       } else {
-        currentLevel = Math.max(0, currentLevel - 1);
-        currentBet = sequenceBaseBet * (1 + 2 * currentLevel);
+        systemUnits = nextUnits;
       }
-      consecutiveWins = 0;
+    } else {
+      cycleLoss = Math.max(0, cycleLoss - wonAmount);
+      systemUnits = Math.max(1, systemUnits - 1);
+      if (systemUnits === 1) cycleLoss = 0;
     }
-    else if (config.mode === ManagementMode.OSCARS_GRIND) {
-      const unit = sequenceBaseBet;
-      if (win === false) {
-        cycleProfit -= currentBet;
+    currentLevel = systemUnits <= 1 ? 0 : Math.min(levelsCount, Math.ceil((systemUnits - 1) / 2));
+    currentBet = (systemUnits === 1 ? initialBet : sequenceBaseBet) * systemUnits;
+    consecutiveWins = 0;
+  }
+  else if (config.mode === ManagementMode.OSCARS_GRIND) {
+    // Classic Oscar's Grind: +1U cycle target; keep bet on loss, +1U on win (capped accounting for payout ratio so cycle closes >= +1U).
+    const unit = sequenceBaseBet > 0 ? sequenceBaseBet : initialBet;
+    const payout = targetPayoutRatio && targetPayoutRatio > 0 ? targetPayoutRatio : 1;
+    const chipUnit = initialChip > 0 ? initialChip : unit;
+    if (win === false) {
+      cycleProfit -= lostAmount;
+      const curUnits = Math.max(1, Math.round(currentBet / unit));
+      currentLevel = Math.min(levelsCount, curUnits - 1);
+    } else {
+      cycleProfit += wonAmount;
+      if (cycleProfit >= unit - 0.001) {
+        currentBet = initialBet;
+        cycleProfit = 0;
+        cycleLoss = 0;
+        currentLevel = 0;
       } else {
-        cycleProfit += profit;
-        if (cycleProfit >= unit) {
-          currentBet = unit;
-          cycleProfit = 0;
-        } else {
-          let nextBet = currentBet + unit;
-          if (cycleProfit + nextBet > unit) {
-            nextBet = Math.max(unit, unit - cycleProfit);
-          }
-          currentBet = Math.round(nextBet / initialChip) * initialChip;
-        }
-      }
-      currentLevel = Math.max(0, Math.round((currentBet - sequenceBaseBet) / unit));
-      consecutiveWins = 0;
-    }
-    else if (config.mode === ManagementMode.LABOUCHERE) {
-      if (labouchereList.length === 0) {
-        labouchereList = [sequenceBaseBet, sequenceBaseBet * 2, sequenceBaseBet * 3];
-      }
-      if (win === true) {
-        const expectedWin = labouchereList.length === 1 ? labouchereList[0] : (labouchereList[0] + labouchereList[labouchereList.length - 1]);
-        const actualProfit = profit > 0 ? profit : expectedWin;
-        
-        if (actualProfit >= expectedWin) {
-          if (labouchereList.length >= 2) {
-            labouchereList.shift();
-            labouchereList.pop();
+        const capRaw = (unit - cycleProfit) / payout;
+        const capSteps = Math.max(1, Math.ceil((capRaw - 1e-9) / chipUnit));
+        const capBet = Math.max(unit, capSteps * chipUnit);
+        let nextBet = Math.min(currentBet + unit, capBet);
+        nextBet = Math.max(unit, Math.ceil((nextBet - 1e-9) / chipUnit) * chipUnit);
+        const nextLevel = Math.max(0, Math.round((nextBet - unit) / unit));
+        if (nextLevel > levelsCount) {
+          if (config.keepAtMaxGale) {
+            currentLevel = levelsCount;
+            currentBet = unit * (1 + levelsCount);
           } else {
-            labouchereList = [];
+            currentLevel = 0;
+            cycleProfit = 0;
+            cycleLoss = 0;
+            currentBet = initialBet;
           }
         } else {
-          // Partial recovery: reduce outstanding debt elements by actual profit
-          let remainingProfit = actualProfit;
-          if (labouchereList.length > 0) {
-            labouchereList[labouchereList.length - 1] -= remainingProfit;
-            if (labouchereList[labouchereList.length - 1] <= 0) {
-              const remainder = Math.abs(labouchereList[labouchereList.length - 1]);
-              labouchereList.pop();
-              if (labouchereList.length > 0) {
-                labouchereList[0] -= remainder;
-                if (labouchereList[0] <= 0) {
-                  labouchereList.shift();
-                }
-              }
-            }
-          }
+          currentLevel = nextLevel;
+          currentBet = nextBet;
         }
-        
-        if (labouchereList.length === 0) {
-          labouchereList = [sequenceBaseBet, sequenceBaseBet * 2, sequenceBaseBet * 3];
-          currentBet = labouchereList[0] + (labouchereList[labouchereList.length - 1] || 0);
+      }
+    }
+    consecutiveWins = 0;
+  }
+  else if (config.mode === ManagementMode.LABOUCHERE) {
+    // Classic Labouchere: Bet = first + last; Win removes first & last; Loss appends lost bet.
+    const defaultSeq = getDefaultLabSequence(sequenceBaseBet);
+    if (labouchereList.length === 0) {
+      labouchereList = [...defaultSeq];
+    }
+    if (win === true) {
+      labouchereLossSteps = Math.max(0, labouchereLossSteps - 1);
+      if (labouchereList.length >= 2) {
+        labouchereList.shift();
+        labouchereList.pop();
+      } else {
+        labouchereList = [];
+      }
+
+      if (labouchereList.length === 0) {
+        labouchereList = getDefaultLabSequence(initialBet);
+        labouchereLossSteps = 0;
+        currentLevel = 0;
+        cycleLoss = 0;
+      } else {
+        currentLevel = Math.min(levelsCount, labouchereLossSteps);
+      }
+    } else {
+      cycleLoss += lostAmount;
+      labouchereLossSteps += 1;
+      if (labouchereLossSteps > levelsCount) {
+        if (config.keepAtMaxGale) {
+          labouchereLossSteps = levelsCount;
+          currentLevel = levelsCount;
         } else {
-          currentBet = labouchereList.length === 1 ? labouchereList[0] : (labouchereList[0] + labouchereList[labouchereList.length - 1]);
+          labouchereList = getDefaultLabSequence(initialBet);
+          labouchereLossSteps = 0;
+          currentLevel = 0;
+          cycleLoss = 0;
         }
       } else {
         labouchereList.push(currentBet);
-        currentBet = labouchereList[0] + labouchereList[labouchereList.length - 1];
-      }
-      currentLevel = labouchereList.length;
-      consecutiveWins = 0;
-    }
-    else if (config.mode === ManagementMode.REVERSE_MARTINGALE) {
-      if (win === true) {
-        consecutiveWins += 1;
-        if (consecutiveWins >= levelsCount) {
-          currentBet = initialBet;
-          consecutiveWins = 0;
-          currentLevel = 0;
-        } else {
-          currentBet = Math.round((currentBet * 2) / initialChip) * initialChip;
-          currentLevel = consecutiveWins;
-        }
-      } else {
-        currentBet = initialBet;
-        consecutiveWins = 0;
-        currentLevel = 0;
+        currentLevel = labouchereLossSteps;
       }
     }
-    else if (config.mode === ManagementMode.SYSTEM_1326) {
-      const cycle = [1, 3, 2, 6];
-      if (win === true) {
-        consecutiveWins += 1;
-        if (consecutiveWins >= 4) {
-          consecutiveWins = 0;
-          currentBet = sequenceBaseBet * cycle[0];
-          currentLevel = 0;
-        } else {
-          currentBet = sequenceBaseBet * cycle[consecutiveWins];
-          currentLevel = consecutiveWins;
-        }
-      } else {
-        consecutiveWins = 0;
-        currentBet = sequenceBaseBet * cycle[0];
-        currentLevel = 0;
-      }
-    }
-    else if (config.mode === ManagementMode.KELLY_CRITERION) {
-      const startingBankroll = (config as any).initialBalance || (sequenceBaseBet * 100);
-      const bankrollVal = Math.max(sequenceBaseBet * 10, startingBankroll + runningProfit);
-      const f = 0.02;
-      currentBet = Math.round((bankrollVal * f) / initialChip) * initialChip;
-      currentLevel = 0;
-      consecutiveWins = 0;
-    }
-    else if (config.mode === ManagementMode.STAR_2_2) {
-      if (win === false) {
-        consecutiveWins = 0;
-        currentLevel += 1;
-        if (currentLevel > levelsCount) {
-          currentLevel = 0;
-          currentBet = sequenceBaseBet * star22Seq[0];
-          cycleLoss = 0;
-        } else {
-          currentBet = sequenceBaseBet * (star22Seq[currentLevel] || star22Seq[star22Seq.length - 1]);
-        }
-      } else {
-        if (consecutiveWins === 0) {
-          consecutiveWins = 1;
-          const seqVal = star22Seq[Math.min(currentLevel, star22Seq.length - 1)] || 1;
-          currentBet = sequenceBaseBet * Math.max(1, Math.round(seqVal * 1.5));
-        } else {
-          consecutiveWins = 0;
-          currentLevel = 0;
-          currentBet = sequenceBaseBet * star22Seq[0];
-          cycleLoss = 0;
-        }
-      }
-    }
-    else if (config.mode === ManagementMode.STAR_2_0) {
-      const U = sequenceBaseBet;
-      
-      const prevLevel = state.currentLevel;
-      const prevConsecutiveWins = state.consecutiveWins;
-      
-      if (prevLevel === 0) {
-        // Stage 1
-        if (win === false) {
-          consecutiveWins = 0;
-          if (cycleLoss >= 7 * U) {
-            currentLevel = 1;
-            currentBet = U * (star20Seq[0] || 1);
-          } else {
-            currentLevel = 0;
-            currentBet = U;
-          }
-        } else {
-          if (prevConsecutiveWins === 0) {
-            consecutiveWins = 1;
-            currentLevel = 0;
-            currentBet = U * 2;
-          } else {
-            consecutiveWins = 0;
-            currentLevel = 0;
-            currentBet = U;
-            cycleLoss = 0;
-          }
-        }
-      } else {
-        // Stage 2
-        if (win === false) {
-          consecutiveWins = 0;
-          currentLevel = prevLevel + 1;
-          if (currentLevel > levelsCount) {
-            currentLevel = 0;
-            currentBet = U;
-            cycleLoss = 0;
-          } else {
-            currentBet = U * (star20Seq[currentLevel - 1] || star20Seq[star20Seq.length - 1]);
-          }
-        } else {
-          if (prevConsecutiveWins === 0) {
-            consecutiveWins = 1;
-            currentLevel = prevLevel;
-            const seqVal = star20Seq[Math.min(prevLevel - 1, star20Seq.length - 1)] || 1;
-            currentBet = U * seqVal * 2;
-          } else {
-            consecutiveWins = 0;
-            currentLevel = 0;
-            currentBet = U;
-            cycleLoss = 0;
-          }
-        }
-      }
-    }
-    else if (config.mode === ManagementMode.DUTCH) {
-      if (win === false) {
-        currentLevel += 1;
-        const levelIdx = Math.floor(currentLevel / 3);
-        if (currentLevel > levelsCount) {
-          currentLevel = 0;
-          currentBet = sequenceBaseBet;
-          cycleLoss = 0;
-        } else {
-          const dutchUnit = 1 + levelIdx * 2;
-          currentBet = sequenceBaseBet * dutchUnit;
-        }
-      } else {
-        // Continuous recovery: do not reset level here. 
-        // We bet the corresponding amount for the current level until hasRecovered resets us.
-        const levelIdx = Math.floor(currentLevel / 3);
-        const dutchUnit = 1 + levelIdx * 2;
-        currentBet = sequenceBaseBet * dutchUnit;
-      }
-      consecutiveWins = 0;
-    }
-    else if (config.mode === ManagementMode.PADOVAN) {
-      if (win === false) {
-        currentLevel += 1;
-        if (currentLevel > levelsCount) {
-          currentLevel = 0;
-          currentBet = sequenceBaseBet * padovanSequence[0];
-          cycleLoss = 0;
-        } else {
-          const padovanUnit = padovanSequence[currentLevel] || padovanSequence[padovanSequence.length - 1];
-          currentBet = sequenceBaseBet * padovanUnit;
-        }
-      } else {
-        // Continuous recovery: do not reset level here.
-        const padovanUnit = padovanSequence[Math.min(currentLevel, padovanSequence.length - 1)];
-        currentBet = sequenceBaseBet * padovanUnit;
-      }
-      consecutiveWins = 0;
-    }
-  }
-
-  const targetProfit = config.targetProfit || 0;
-  const stopLoss = config.stopLoss || 0;
-  const exceededAllLevels = config.mode !== ManagementMode.NIVEL_FIXO_RECUPERACAO && 
-    (currentLevel > levelsCount || (config.mode === ManagementMode.FIBONACCI && (fibIndex || 0) > levelsCount));
-  const isAtBaseLevel = currentLevel === 0 && fibIndex === 0;
-  if ((targetProfit > 0 && runningProfit >= targetProfit) || exceededAllLevels || (isAtBaseLevel && stopLoss > 0 && runningProfit <= -stopLoss)) {
-    currentBet = initialBet;
-    currentLevel = 0;
-    fibIndex = 0;
+    currentBet = labouchereList.length === 1
+      ? labouchereList[0]
+      : safeRoundMoney(labouchereList[0] + labouchereList[labouchereList.length - 1]);
     consecutiveWins = 0;
-    runningProfit = 0;
-    maxRunningProfit = 0;
-    labouchereList = [initialBet, initialBet * 2, initialBet * 3];
-    cycleProfit = 0;
+  }
+  else if (config.mode === ManagementMode.KELLY_CRITERION) {
+    const startingBankroll = (config as any).initialBalance && (config as any).initialBalance > 0
+      ? (config as any).initialBalance
+      : Math.max(1000, initialBet * 100);
+    const bankrollVal = Math.max(initialBet, startingBankroll + runningProfit);
+    const f = 0.02;
+    currentBet = safeRoundMoney(Math.max(initialBet, bankrollVal * f));
+    currentLevel = 0;
+    consecutiveWins = 0;
     cycleLoss = 0;
   }
+  else if (config.mode === ManagementMode.NIVEL_FIXO_RECUPERACAO) {
+    // NFR84: Advance level on Loss; stay at same level on Win while cycleLoss > 0; reset when cycleLoss <= 0.
+    if (win === false) {
+      cycleLoss += lostAmount;
+      currentLevel += 1;
+      if (currentLevel > levelsCount) {
+        if (config.keepAtMaxGale) {
+          currentLevel = levelsCount;
+        } else {
+          currentLevel = 0;
+          cycleLoss = 0;
+        }
+      }
+    } else {
+      cycleLoss = Math.max(0, safeRoundMoney(cycleLoss - wonAmount));
+      if (cycleLoss <= 0) {
+        currentLevel = 0;
+        cycleLoss = 0;
+      }
+    }
+    currentBet = (currentLevel === 0 ? initialBet : sequenceBaseBet) * (1 + currentLevel);
+    consecutiveWins = 0;
+  }
+  else if (config.mode === ManagementMode.STAR_2_2) {
+    // Star 2.2: Smooth progression, 1st win plays 1.5x at same step, 2nd consecutive win resets cycle.
+    if (win === false) {
+      cycleLoss += lostAmount;
+      consecutiveWins = 0;
+      currentLevel += 1;
+      if (currentLevel > levelsCount) {
+        if (config.keepAtMaxGale) {
+          currentLevel = levelsCount;
+          currentBet = sequenceBaseBet * (star22Seq[currentLevel] || 1);
+        } else {
+          currentLevel = 0;
+          cycleLoss = 0;
+          currentBet = initialBet;
+        }
+      } else {
+        currentBet = sequenceBaseBet * (star22Seq[currentLevel] || 1);
+      }
+    } else {
+      cycleLoss = Math.max(0, cycleLoss - wonAmount);
+      if (consecutiveWins === 0) {
+        consecutiveWins = 1;
+        const seqVal = star22Seq[Math.min(currentLevel, star22Seq.length - 1)] || 1;
+        currentBet = (currentLevel === 0 ? initialBet : sequenceBaseBet) * Math.max(1, Number((seqVal * 1.5).toFixed(2)));
+      } else {
+        consecutiveWins = 0;
+        currentLevel = 0;
+        cycleLoss = 0;
+        currentBet = initialBet;
+      }
+    }
+  }
+  else if (config.mode === ManagementMode.STAR_2_0) {
+    // Star 2.0 unified directly against star20Seq [1x7 (Estágio 1), 1, 2, 3, 4, 5, 7, 9, 12...] (Estágio 2);
+    // 1st win parlays 2x at current step; 2 consecutive wins reset cycle to level 0.
+    const prevConsecutiveWins = state.consecutiveWins;
 
-  // For roulette strategies with multiple positions (N > 1), we must ensure the total bet size is a multiple of initialBet (initialChip * N)
-  // to guarantee that the individual position chip sizes are exact multiples of initialChip.
+    if (win === false) {
+      cycleLoss += lostAmount;
+      consecutiveWins = 0;
+      currentLevel += 1;
+      if (currentLevel > levelsCount) {
+        if (config.keepAtMaxGale) {
+          currentLevel = levelsCount;
+        } else {
+          currentLevel = 0;
+          cycleLoss = 0;
+        }
+      }
+      const stepMult = star20Seq[Math.min(currentLevel, star20Seq.length - 1)] || 1;
+      currentBet = (currentLevel === 0 ? initialBet : sequenceBaseBet) * stepMult;
+    } else {
+      cycleLoss = Math.max(0, cycleLoss - wonAmount);
+      if (prevConsecutiveWins === 0) {
+        consecutiveWins = 1;
+        const stepMult = star20Seq[Math.min(currentLevel, star20Seq.length - 1)] || 1;
+        currentBet = (currentLevel === 0 ? initialBet : sequenceBaseBet) * stepMult * 2;
+      } else {
+        consecutiveWins = 0;
+        currentLevel = 0;
+        cycleLoss = 0;
+        currentBet = initialBet;
+      }
+    }
+  }
+  else if (config.mode === ManagementMode.DUTCH) {
+    // Classic Dutch System: 3-round blocks on odd unit progression [1, 3, 5, 7, 9...], bounded by levelsCount total rounds.
+    dutchBlockRounds += 1;
+    dutchBlockProfit += effectiveProfit;
+    if (win === false) {
+      cycleLoss += lostAmount;
+    } else {
+      cycleLoss = Math.max(0, cycleLoss - wonAmount);
+    }
+
+    if (dutchBlockRounds >= 3) {
+      const blockPositive = dutchBlockProfit > 0 || cycleLoss <= 0;
+      dutchBlockRounds = 0;
+      dutchBlockProfit = 0;
+      if (blockPositive) {
+        currentLevel = 0;
+        cycleLoss = 0;
+        currentBet = initialBet;
+      } else {
+        currentLevel += 1;
+        if ((currentLevel * 3) > levelsCount) {
+          if (config.keepAtMaxGale) {
+            currentLevel = Math.floor(levelsCount / 3);
+            currentBet = sequenceBaseBet * (1 + currentLevel * 2);
+          } else {
+            currentLevel = 0;
+            cycleLoss = 0;
+            currentBet = initialBet;
+          }
+        } else {
+          currentBet = sequenceBaseBet * (1 + currentLevel * 2);
+        }
+      }
+    } else {
+      const nextRoundIndex = currentLevel * 3 + dutchBlockRounds;
+      if (nextRoundIndex > levelsCount) {
+        if (config.keepAtMaxGale) {
+          dutchBlockRounds = Math.max(0, levelsCount - currentLevel * 3);
+          const base = currentLevel === 0 ? initialBet : sequenceBaseBet;
+          currentBet = base * (1 + currentLevel * 2);
+        } else {
+          currentLevel = 0;
+          dutchBlockRounds = 0;
+          dutchBlockProfit = 0;
+          cycleLoss = 0;
+          currentBet = initialBet;
+        }
+      } else {
+        const base = currentLevel === 0 ? initialBet : sequenceBaseBet;
+        currentBet = base * (1 + currentLevel * 2);
+      }
+    }
+    consecutiveWins = 0;
+  }
+  else if (config.mode === ManagementMode.PADOVAN) {
+    // Classic Padovan: Advance +1 step on loss; reset to 1U on win.
+    if (win === false) {
+      cycleLoss += lostAmount;
+      currentLevel += 1;
+      if (currentLevel > levelsCount) {
+        if (config.keepAtMaxGale) {
+          currentLevel = levelsCount;
+          currentBet = sequenceBaseBet * (padovanSequence[currentLevel] || 1);
+        } else {
+          currentLevel = 0;
+          cycleLoss = 0;
+          currentBet = initialBet;
+        }
+      } else {
+        currentBet = sequenceBaseBet * (padovanSequence[currentLevel] || 1);
+      }
+    } else {
+      currentLevel = 0;
+      cycleLoss = 0;
+      currentBet = initialBet;
+    }
+    consecutiveWins = 0;
+  }
+
+  const preserveFractionalPrecision =
+    config.mode === ManagementMode.KELLY_CRITERION ||
+    (config.mode === ManagementMode.STAR_2_2 && consecutiveWins === 1);
+
   const roundingUnit = (isBaccarat || N === 1) ? initialChip : initialBet;
-  currentBet = Math.max(roundingUnit, Math.round(currentBet / roundingUnit) * roundingUnit);
+  if (!preserveFractionalPrecision && Number.isFinite(currentBet) && roundingUnit > 0) {
+    currentBet = Math.max(roundingUnit, Math.round(currentBet / roundingUnit) * roundingUnit);
+  }
   if (config.minBet !== undefined && config.minBet > 0) {
     currentBet = Math.max(config.minBet, currentBet);
   }
   if (config.maxBet !== undefined && config.maxBet > 0) {
     currentBet = Math.min(config.maxBet, currentBet);
   }
-  currentBet = Number(currentBet.toFixed(2));
-
-  if (config.manualGaleChips && config.manualGaleChips[currentLevel] !== undefined && config.manualGaleChips[currentLevel] !== null && config.manualGaleChips[currentLevel] > 0) {
-    currentBet = Number((config.manualGaleChips[currentLevel] * initialChip * N).toFixed(2));
-  }
+  currentBet = safeRoundMoney(currentBet);
 
   return {
     currentBetSize: currentBet,
@@ -897,13 +1113,17 @@ export const updateProgressionState = (
     labouchereList,
     cycleProfit,
     cycleLoss,
-    sequenceBaseBet
+    sequenceBaseBet,
+    systemUnits,
+    dutchBlockRounds,
+    dutchBlockProfit,
+    labouchereLossSteps
   };
 };
 
 /**
  * Recalculates the recommended bet size dynamically based on the chronological sequence of results in a session.
- * This guarantees offline safety, undo capability, and synchronization between components.
+ * Uses updateProgressionState as single source of truth for all 18 management modes.
  */
 export const getDynamicBetAndState = (
   history: GameResult[],
@@ -914,40 +1134,26 @@ export const getDynamicBetAndState = (
 ): ProgressionState => {
   const isBaccarat = config.gameTarget === GameType.BACCARAT;
   const N = positionCount || (isBaccarat ? 1 : 11);
-  const initialChip = overrideInitialChip !== undefined 
-    ? overrideInitialChip 
+  const initialChip = overrideInitialChip !== undefined
+    ? overrideInitialChip
     : getOptimalChipSize(
-        config.initialBet || (isBaccarat ? 0.20 : 0.10),
+        config.initialBet || (isBaccarat ? 1.00 : 0.10),
         N,
         isBaccarat,
         config.minBet,
         config.maxBet,
         config.minChip
       );
-  let initialBet = Number((initialChip * N).toFixed(2));
-  const levelsCount = config.levels !== undefined && !isNaN(Number(config.levels)) && Number(config.levels) >= 0 ? Number(config.levels) : 10;
+  const initialBet = safeRoundMoney(initialChip * N);
 
-  // Include all history items in chronological order (oldest first)
+  let state = getInitialProgressionState(config, positionCount);
+  if (config.mode !== ManagementMode.LABOUCHERE && config.mode !== ManagementMode.KELLY_CRITERION) {
+    state.currentBetSize = initialBet;
+  }
+  state.sequenceBaseBet = initialBet;
+
+  // Chronological order (oldest first)
   const chronologicalResults = [...history].reverse();
-
-  // Default state at the start of a session
-  let currentBet = initialBet;
-  let consecutiveWins = 0;
-  let currentLevel = 0; // level/gale index (0 = base bet, 1 = Gale 1, and so on)
-  let sequenceBaseBet = initialBet;
-  let lastLostBetInActiveSequence = 0;
-  let maxBaseBetInActiveSequence = initialBet;
-
-  const fibSequence = generateFibonacciSequence(Math.max(30, levelsCount + 5));
-  const padovanSequence = generatePadovanSequence(Math.max(30, levelsCount + 5));
-  const star22Seq = [1, 1, 2, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
-  const star20Seq = [1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
-  let fibIndex = 0;
-  let runningProfit = 0;
-  let maxRunningProfit = 0;
-  let labouchereList = [initialBet, initialBet * 2, initialBet * 3];
-  let cycleProfit = 0;
-  let cycleLoss = 0;
 
   for (const h of chronologicalResults) {
     let win = h.isWin;
@@ -956,665 +1162,24 @@ export const getDynamicBetAndState = (
     }
     const resStr = String(h.result).toUpperCase().trim();
     const isTie = resStr === 'TIE' || resStr === 'T' || resStr === 'EMPATE' || resStr === 'E';
-    const isPush = win === undefined || (h.profit === 0 && (win === undefined || isTie || h.gameType === GameType.BACCARAT));
+    const isPush = win === undefined || (h.profit === 0 && isTie);
 
     if (isPush) {
-      // In Baccarat push (Tie on Player/Banker bet), bet is refunded.
-      // Progression level and bet size remain unchanged.
       continue;
     }
 
-    const prevLevel = currentLevel;
-    if (prevLevel === 0) {
-      sequenceBaseBet = h.betSize !== undefined ? h.betSize : currentBet;
-      maxBaseBetInActiveSequence = Math.max(maxBaseBetInActiveSequence, h.betSize !== undefined ? h.betSize : currentBet);
-      lastLostBetInActiveSequence = 0;
-    }
-    const prevConsecutiveWins = consecutiveWins;
-
-    runningProfit += h.profit || 0;
-
-    const prevMaxRunningProfit = maxRunningProfit;
-    if (runningProfit > maxRunningProfit) {
-      maxRunningProfit = runningProfit;
-    }
-
-    if (win === false) {
-      const lostAmount = h.profit !== undefined && h.profit < 0 ? Math.abs(h.profit) : currentBet;
-      cycleLoss += lostAmount;
-      if (config.keepAtMaxGale && currentLevel >= levelsCount) {
-        currentLevel = levelsCount;
-      } else {
-        currentLevel += 1;
-      }
-      lastLostBetInActiveSequence = h.betSize !== undefined ? h.betSize : currentBet;
-    } else {
-      const wonAmount = h.profit !== undefined && h.profit > 0 ? h.profit : 0;
-      if (config.mode === ManagementMode.MARTINGALE) {
-        cycleLoss = 0;
-        currentLevel = 0;
-      } else {
-        cycleLoss = Math.max(0, cycleLoss - wonAmount);
-        if (cycleLoss === 0) {
-          currentLevel = 0;
-        }
-      }
-    }
-
-    const isRecoveryMode = [
-      ManagementMode.MARTINGALE,
-      ManagementMode.FIBONACCI,
-      ManagementMode.D_ALEMBERT,
-      ManagementMode.CYCLIC,
-      ManagementMode.SISTEMA_2_GANHOS,
-      ManagementMode.SISTEMA_2U_REC1,
-      ManagementMode.OSCARS_GRIND,
-      ManagementMode.LABOUCHERE,
-      ManagementMode.NIVEL_FIXO_RECUPERACAO,
-      ManagementMode.STAR_2_2,
-      ManagementMode.STAR_2_0,
-      ManagementMode.DUTCH,
-      ManagementMode.PADOVAN
-    ].includes(config.mode);
-
-    const hasRecovered = isRecoveryMode && (runningProfit >= maxRunningProfit || cycleLoss === 0);
-
-    if (hasRecovered) {
-      currentBet = initialBet;
-      currentLevel = 0;
-      consecutiveWins = 0;
-      fibIndex = 0;
-      cycleLoss = 0;
-      cycleProfit = 0;
-      labouchereList = [initialBet, initialBet * 2, initialBet * 3];
-      lastLostBetInActiveSequence = 0;
-      maxBaseBetInActiveSequence = initialBet;
-    } else {
-      if (config.mode === ManagementMode.FIXED) {
-        currentBet = initialBet;
-        currentLevel = 0;
-        consecutiveWins = 0;
-        cycleLoss = 0;
-      }
-      
-      else if (config.mode === ManagementMode.NIVEL_FIXO_RECUPERACAO) {
-        const incrementUnits = 1;
-        currentBet = sequenceBaseBet * (1 + currentLevel * incrementUnits);
-        consecutiveWins = 0;
-      }
-      
-      else if (config.mode === ManagementMode.SOROS) {
-        if (win === true) {
-          currentLevel += 1;
-          if (currentLevel >= levelsCount) {
-            // Soros level target achieved, reset to base
-            currentBet = initialBet;
-            currentLevel = 0;
-          } else {
-            // Soros compounds the previous bet with the standard 1:1 profit
-            currentBet = Math.round((currentBet * 2) / initialChip) * initialChip;
-          }
-        } else {
-          currentBet = initialBet;
-          currentLevel = 0;
-        }
-        consecutiveWins = 0;
-        cycleLoss = 0;
-      }
-      
-      else if (config.mode === ManagementMode.MARTINGALE) {
-        if (cycleLoss > 0) {
-          if (currentLevel > levelsCount) {
-            currentBet = initialBet;
-            currentLevel = 0;
-            cycleLoss = 0;
-          } else {
-            const standardMartingaleBet = sequenceBaseBet * Math.pow(config.multiplier || 2, currentLevel);
-            const mathematicalRecoveryBet = calculateStrategyTotalRecoveryBet(cycleLoss, N, initialBet, initialChip, isBaccarat, config.multiplier || 2, currentLevel, targetPayoutRatio);
-            let finalRecBet = Math.max(standardMartingaleBet, mathematicalRecoveryBet);
-            
-            if (!isBaccarat && N > 1) {
-              const rawChip = finalRecBet / N;
-              const roundedUpChip = Math.ceil(Number((rawChip - 0.001).toFixed(4)) / initialChip) * initialChip;
-              finalRecBet = Number((roundedUpChip * N).toFixed(2));
-            }
-            currentBet = finalRecBet;
-          }
-        } else {
-          currentBet = initialBet;
-          currentLevel = 0;
-        }
-        consecutiveWins = 0;
-      }
-      else if (config.mode === ManagementMode.FIBONACCI) {
-        if (win === false) {
-          fibIndex = (fibIndex || 0) + 1;
-          if (fibIndex > levelsCount || fibIndex >= fibSequence.length) {
-            if (config.keepAtMaxGale) {
-              fibIndex = Math.min(levelsCount, fibSequence.length - 1);
-              currentBet = sequenceBaseBet * fibSequence[fibIndex];
-              currentLevel = fibIndex;
-            } else {
-              fibIndex = 0;
-              currentBet = initialBet;
-              currentLevel = 0;
-            }
-          } else {
-            currentBet = sequenceBaseBet * fibSequence[fibIndex];
-            currentLevel = fibIndex;
-          }
-        } else {
-          fibIndex = Math.max(0, (fibIndex || 0) - 2);
-          currentBet = sequenceBaseBet * fibSequence[fibIndex];
-          currentLevel = fibIndex;
-        }
-        consecutiveWins = 0;
-      }
-      else if (config.mode === ManagementMode.D_ALEMBERT) {
-        if (win === false) {
-          if (currentLevel > levelsCount) {
-            currentBet = initialBet;
-            currentLevel = 0;
-          } else {
-            currentBet = sequenceBaseBet * (1 + currentLevel);
-          }
-        } else {
-          currentLevel = Math.max(0, currentLevel - 1);
-          currentBet = sequenceBaseBet * (1 + currentLevel);
-        }
-        consecutiveWins = 0;
-      }
-      else if (config.mode === ManagementMode.CYCLIC) {
-        const cycle = [1, 2, 4, 8, 16];
-        if (win === false) {
-          if (currentLevel > levelsCount) {
-            currentLevel = 0;
-            currentBet = initialBet;
-          } else {
-            currentBet = sequenceBaseBet * (cycle[currentLevel % cycle.length] || 1);
-          }
-        } else {
-          currentLevel = 0;
-          currentBet = initialBet;
-        }
-        consecutiveWins = 0;
-      }
-      else if (config.mode === ManagementMode.SISTEMA_2_GANHOS) {
-        if (win === false) {
-          if (currentLevel > levelsCount) {
-            currentBet = initialBet;
-            currentLevel = 0;
-          } else {
-            currentBet = sequenceBaseBet * (1 + currentLevel);
-          }
-          consecutiveWins = 0;
-        } else {
-          consecutiveWins += 1;
-          if (consecutiveWins >= 2) {
-            currentLevel = Math.max(0, currentLevel - 1);
-            currentBet = sequenceBaseBet * (1 + currentLevel);
-            consecutiveWins = 0;
-          }
-        }
-      }
-      else if (config.mode === ManagementMode.SISTEMA_2U_REC1) {
-        if (win === false) {
-          if (currentLevel > levelsCount) {
-            currentBet = initialBet;
-            currentLevel = 0;
-          } else {
-            currentBet = sequenceBaseBet * (1 + 2 * currentLevel);
-          }
-        } else {
-          currentLevel = Math.max(0, currentLevel - 1);
-          currentBet = sequenceBaseBet * (1 + 2 * currentLevel);
-        }
-        consecutiveWins = 0;
-      }
-      
-      else if (config.mode === ManagementMode.OSCARS_GRIND) {
-        const unit = sequenceBaseBet;
-        if (win === false) {
-          cycleProfit -= currentBet;
-        } else {
-          cycleProfit += h.profit || 0;
-          if (cycleProfit >= unit) {
-            currentBet = unit;
-            cycleProfit = 0;
-          } else {
-            let nextBet = currentBet + unit;
-            if (cycleProfit + nextBet > unit) {
-              nextBet = Math.max(unit, unit - cycleProfit);
-            }
-            currentBet = Math.round(nextBet / initialChip) * initialChip;
-          }
-        }
-        currentLevel = Math.max(0, Math.round((currentBet - sequenceBaseBet) / unit));
-        consecutiveWins = 0;
-      }
-      
-      else if (config.mode === ManagementMode.LABOUCHERE) {
-        if (labouchereList.length === 0) {
-          labouchereList = [sequenceBaseBet, sequenceBaseBet * 2, sequenceBaseBet * 3];
-        }
-        if (win === true) {
-          const expectedWin = labouchereList.length === 1 ? labouchereList[0] : (labouchereList[0] + labouchereList[labouchereList.length - 1]);
-          const actualProfit = h.profit !== undefined && h.profit > 0 ? h.profit : expectedWin;
-          
-          if (actualProfit >= expectedWin) {
-            if (labouchereList.length >= 2) {
-              labouchereList.shift();
-              labouchereList.pop();
-            } else {
-              labouchereList = [];
-            }
-          } else {
-            // Partial recovery: reduce outstanding debt elements by actual profit
-            let remainingProfit = actualProfit;
-            if (labouchereList.length > 0) {
-              labouchereList[labouchereList.length - 1] -= remainingProfit;
-              if (labouchereList[labouchereList.length - 1] <= 0) {
-                const remainder = Math.abs(labouchereList[labouchereList.length - 1]);
-                labouchereList.pop();
-                if (labouchereList.length > 0) {
-                  labouchereList[0] -= remainder;
-                  if (labouchereList[0] <= 0) {
-                    labouchereList.shift();
-                  }
-                }
-              }
-            }
-          }
-          
-          if (labouchereList.length === 0) {
-            labouchereList = [sequenceBaseBet, sequenceBaseBet * 2, sequenceBaseBet * 3];
-            currentBet = labouchereList[0] + (labouchereList[labouchereList.length - 1] || 0);
-          } else {
-            currentBet = labouchereList.length === 1 ? labouchereList[0] : (labouchereList[0] + labouchereList[labouchereList.length - 1]);
-          }
-        } else {
-          labouchereList.push(currentBet);
-          currentBet = labouchereList[0] + labouchereList[labouchereList.length - 1];
-        }
-        currentLevel = labouchereList.length;
-        consecutiveWins = 0;
-      }
-      
-      else if (config.mode === ManagementMode.REVERSE_MARTINGALE) {
-        if (win === true) {
-          consecutiveWins += 1;
-          if (consecutiveWins >= levelsCount) {
-            currentBet = initialBet;
-            consecutiveWins = 0;
-            currentLevel = 0;
-          } else {
-            currentBet = Math.round((currentBet * 2) / initialChip) * initialChip;
-            currentLevel = consecutiveWins;
-          }
-        } else {
-          currentBet = initialBet;
-          consecutiveWins = 0;
-          currentLevel = 0;
-        }
-      }
-      
-      else if (config.mode === ManagementMode.SYSTEM_1326) {
-        const cycle = [1, 3, 2, 6];
-        if (win === true) {
-          consecutiveWins += 1;
-          if (consecutiveWins >= 4) {
-            consecutiveWins = 0;
-            currentBet = sequenceBaseBet * cycle[0];
-            currentLevel = 0;
-          } else {
-            currentBet = sequenceBaseBet * cycle[consecutiveWins];
-            currentLevel = consecutiveWins;
-          }
-        } else {
-          consecutiveWins = 0;
-          currentBet = sequenceBaseBet * cycle[0];
-          currentLevel = 0;
-        }
-      }
-  
-      else if (config.mode === ManagementMode.KELLY_CRITERION) {
-        const startingBankroll = (config as any).initialBalance || (sequenceBaseBet * 100);
-        const bankrollVal = Math.max(sequenceBaseBet * 10, startingBankroll + runningProfit);
-        const f = 0.02;
-        currentBet = Math.round((bankrollVal * f) / initialChip) * initialChip;
-        currentLevel = 0;
-        consecutiveWins = 0;
-      }
-      else if (config.mode === ManagementMode.STAR_2_2) {
-        if (win === false) {
-          consecutiveWins = 0;
-          if (config.keepAtMaxGale && currentLevel >= levelsCount) {
-            currentLevel = levelsCount;
-            currentBet = sequenceBaseBet * (star22Seq[currentLevel] || star22Seq[star22Seq.length - 1]);
-          } else {
-            currentLevel += 1;
-            if (currentLevel > levelsCount) {
-              currentLevel = 0;
-              currentBet = sequenceBaseBet * star22Seq[0];
-              cycleLoss = 0;
-            } else {
-              currentBet = sequenceBaseBet * (star22Seq[currentLevel] || star22Seq[star22Seq.length - 1]);
-            }
-          }
-        } else {
-          if (consecutiveWins === 0) {
-            consecutiveWins = 1;
-            const seqVal = star22Seq[Math.min(currentLevel, star22Seq.length - 1)] || 1;
-            currentBet = sequenceBaseBet * Math.max(1, Math.round(seqVal * 1.5));
-          } else {
-            consecutiveWins = 0;
-            currentLevel = 0;
-            currentBet = sequenceBaseBet * star22Seq[0];
-            cycleLoss = 0;
-          }
-        }
-      }
-      else if (config.mode === ManagementMode.STAR_2_0) {
-        const U = sequenceBaseBet;
-        
-        if (prevLevel === 0) {
-          // Stage 1
-          if (win === false) {
-            consecutiveWins = 0;
-            if (cycleLoss >= 7 * U) {
-              currentLevel = 1;
-              currentBet = U * (star20Seq[0] || 1);
-            } else {
-              currentLevel = 0;
-              currentBet = U;
-            }
-          } else {
-            if (prevConsecutiveWins === 0) {
-              consecutiveWins = 1;
-              currentLevel = 0;
-              currentBet = U * 2;
-            } else {
-              consecutiveWins = 0;
-              currentLevel = 0;
-              currentBet = U;
-              cycleLoss = 0;
-            }
-          }
-        } else {
-          // Stage 2
-          if (win === false) {
-            consecutiveWins = 0;
-            currentLevel = prevLevel + 1;
-            if (currentLevel > levelsCount) {
-              if (config.keepAtMaxGale) {
-                currentLevel = levelsCount;
-                currentBet = U * (star20Seq[currentLevel - 1] || star20Seq[star20Seq.length - 1]);
-              } else {
-                currentLevel = 0;
-                currentBet = U;
-                cycleLoss = 0;
-              }
-            } else {
-              currentBet = U * (star20Seq[currentLevel - 1] || star20Seq[star20Seq.length - 1]);
-            }
-          } else {
-            if (prevConsecutiveWins === 0) {
-              consecutiveWins = 1;
-              currentLevel = prevLevel;
-              const seqVal = star20Seq[Math.min(prevLevel - 1, star20Seq.length - 1)] || 1;
-              currentBet = U * seqVal * 2;
-            } else {
-              consecutiveWins = 0;
-              currentLevel = 0;
-              currentBet = U;
-              cycleLoss = 0;
-            }
-          }
-        }
-      }
-      else if (config.mode === ManagementMode.DUTCH) {
-        if (win === false) {
-          currentLevel += 1;
-          const levelIdx = Math.floor(currentLevel / 3);
-          if (currentLevel > levelsCount) {
-            if (config.keepAtMaxGale) {
-              currentLevel = levelsCount;
-              const dutchUnit = 1 + Math.floor(currentLevel / 3) * 2;
-              currentBet = sequenceBaseBet * dutchUnit;
-            } else {
-              currentLevel = 0;
-              currentBet = sequenceBaseBet;
-              cycleLoss = 0;
-            }
-          } else {
-            const dutchUnit = 1 + levelIdx * 2;
-            currentBet = sequenceBaseBet * dutchUnit;
-          }
-        } else {
-          // Continuous recovery: do not reset level here.
-          const levelIdx = Math.floor(currentLevel / 3);
-          const dutchUnit = 1 + levelIdx * 2;
-          currentBet = sequenceBaseBet * dutchUnit;
-        }
-        consecutiveWins = 0;
-      }
-      else if (config.mode === ManagementMode.PADOVAN) {
-        if (win === false) {
-          currentLevel += 1;
-          if (currentLevel > levelsCount) {
-            if (config.keepAtMaxGale) {
-              currentLevel = levelsCount;
-              currentBet = sequenceBaseBet * (padovanSequence[currentLevel] || padovanSequence[padovanSequence.length - 1]);
-            } else {
-              currentLevel = 0;
-              currentBet = sequenceBaseBet * padovanSequence[0];
-              cycleLoss = 0;
-            }
-          } else {
-            const padovanUnit = padovanSequence[currentLevel] || padovanSequence[padovanSequence.length - 1];
-            currentBet = sequenceBaseBet * padovanUnit;
-          }
-        } else {
-          // Continuous recovery: do not reset level here.
-          const padovanUnit = padovanSequence[Math.min(currentLevel, padovanSequence.length - 1)];
-          currentBet = sequenceBaseBet * padovanUnit;
-        }
-        consecutiveWins = 0;
-      }
-    }
-
-    // Session Boundaries (Stop Win / Stop Loss): If the running profit of the active session meets or exceeds
-    // the target Profit (Stop Win) or falls to/below the Stop Loss, the session ends.
-    // The next result in the chronological history will start a completely fresh session.
-    const targetProfit = config.targetProfit || 0;
-    const stopLoss = config.stopLoss || 0;
-    const shouldResetOnMaxLevel = !config.keepAtMaxGale;
-    const exceededAllLevels = shouldResetOnMaxLevel && config.mode !== ManagementMode.NIVEL_FIXO_RECUPERACAO && 
-      (currentLevel > levelsCount || (config.mode === ManagementMode.FIBONACCI && (fibIndex || 0) > levelsCount));
-    const isAtBaseLevel = currentLevel === 0 && fibIndex === 0;
-    if ((targetProfit > 0 && runningProfit >= targetProfit) || exceededAllLevels || (isAtBaseLevel && stopLoss > 0 && runningProfit <= -stopLoss)) {
-      currentBet = initialBet;
-      currentLevel = 0;
-      fibIndex = 0;
-      consecutiveWins = 0;
-      runningProfit = 0;
-      maxRunningProfit = 0;
-      labouchereList = [initialBet, initialBet * 2, initialBet * 3];
-      cycleProfit = 0;
-      cycleLoss = 0;
-    }
+    state = updateProgressionState(
+      state,
+      win,
+      h.profit,
+      config,
+      positionCount,
+      overrideInitialChip,
+      targetPayoutRatio
+    );
   }
 
-  // For Labouchere and Oscar's Grind, the bet size is handled via state list manipulation.
-  // For all other modes, calculate progression relative to the sequence base bet or manual chip override.
-  if (config.mode !== ManagementMode.LABOUCHERE && config.mode !== ManagementMode.OSCARS_GRIND) {
-    const hasManual = config.manualGaleChips && config.manualGaleChips[currentLevel] !== undefined && config.manualGaleChips[currentLevel] !== null && config.manualGaleChips[currentLevel] > 0;
-    if (hasManual) {
-      currentBet = config.manualGaleChips![currentLevel] * initialChip * N;
-    } else if (currentLevel === 0) {
-      currentBet = initialBet;
-    } else if (history.length > 0) {
-      // If we have history, we MUST preserve the currentBet calculated inside the loop!
-      // This is essential to respect the precise mathematical recovery (mathematicalRecoveryBet),
-      // consecutive win modifiers, and other custom progression states.
-      // If the loop-calculated currentBet is invalid or missing, we fall back to standard calculation.
-      if (currentBet <= 0) {
-        sequenceBaseBet = Math.max(sequenceBaseBet, maxBaseBetInActiveSequence);
-        let finalUnits = 1.0;
-        const mult = config.multiplier || 2;
-        switch (config.mode) {
-          case ManagementMode.MARTINGALE:
-          case ManagementMode.SOROS:
-            finalUnits = Math.pow(mult, currentLevel);
-            break;
-          case ManagementMode.FIBONACCI:
-            finalUnits = fibSequence[currentLevel] || fibSequence[fibSequence.length - 1] || 1;
-            break;
-          case ManagementMode.CYCLIC: {
-            const cycle = [1, 2, 4, 8, 16];
-            finalUnits = cycle[currentLevel % cycle.length] || 1;
-            break;
-          }
-          case ManagementMode.SISTEMA_2_GANHOS:
-          case ManagementMode.D_ALEMBERT:
-          case ManagementMode.NIVEL_FIXO_RECUPERACAO:
-            finalUnits = 1 + currentLevel;
-            break;
-          case ManagementMode.SISTEMA_2U_REC1:
-            finalUnits = 1 + 2 * currentLevel;
-            break;
-          case ManagementMode.STAR_2_2:
-            finalUnits = currentLevel < star22Seq.length ? star22Seq[currentLevel] : star22Seq[star22Seq.length - 1];
-            break;
-          case ManagementMode.STAR_2_0:
-            finalUnits = currentLevel < star20Seq.length ? star20Seq[currentLevel] : star20Seq[star20Seq.length - 1];
-            break;
-          case ManagementMode.DUTCH: {
-            const dutchIdx = Math.floor(currentLevel / 3);
-            finalUnits = 1 + dutchIdx * 2;
-            break;
-          }
-          case ManagementMode.PADOVAN:
-            finalUnits = currentLevel < padovanSequence.length ? padovanSequence[currentLevel] : padovanSequence[padovanSequence.length - 1];
-            break;
-          case ManagementMode.FIXED:
-          default:
-            finalUnits = 1.0;
-            break;
-        }
-
-        if (config.mode === ManagementMode.MARTINGALE && lastLostBetInActiveSequence > 0) {
-          currentBet = lastLostBetInActiveSequence * mult;
-        } else {
-          currentBet = sequenceBaseBet * finalUnits;
-        }
-      }
-    } else {
-      // Keep sequence base bet at least at the highest base bet seen in the active sequence
-      sequenceBaseBet = Math.max(sequenceBaseBet, maxBaseBetInActiveSequence);
-
-      let finalUnits = 1.0;
-      const mult = config.multiplier || 2;
-      switch (config.mode) {
-        case ManagementMode.MARTINGALE:
-        case ManagementMode.SOROS:
-          finalUnits = Math.pow(mult, currentLevel);
-          break;
-        case ManagementMode.FIBONACCI:
-          finalUnits = fibSequence[currentLevel] || fibSequence[fibSequence.length - 1] || 1;
-          break;
-        case ManagementMode.CYCLIC: {
-          const cycle = [1, 2, 4, 8, 16];
-          finalUnits = cycle[currentLevel % cycle.length] || 1;
-          break;
-        }
-        case ManagementMode.SISTEMA_2_GANHOS:
-        case ManagementMode.D_ALEMBERT:
-        case ManagementMode.NIVEL_FIXO_RECUPERACAO:
-          finalUnits = 1 + currentLevel;
-          break;
-        case ManagementMode.SISTEMA_2U_REC1:
-          finalUnits = 1 + 2 * currentLevel;
-          break;
-        case ManagementMode.STAR_2_2:
-          finalUnits = currentLevel < star22Seq.length ? star22Seq[currentLevel] : star22Seq[star22Seq.length - 1];
-          break;
-        case ManagementMode.STAR_2_0:
-          finalUnits = currentLevel < star20Seq.length ? star20Seq[currentLevel] : star20Seq[star20Seq.length - 1];
-          break;
-        case ManagementMode.DUTCH: {
-          const dutchIdx = Math.floor(currentLevel / 3);
-          finalUnits = 1 + dutchIdx * 2;
-          break;
-        }
-        case ManagementMode.PADOVAN:
-          finalUnits = currentLevel < padovanSequence.length ? padovanSequence[currentLevel] : padovanSequence[padovanSequence.length - 1];
-          break;
-        case ManagementMode.FIXED:
-        default:
-          finalUnits = 1.0;
-          break;
-      }
-
-      // Martingale specifically: always double the previous bet size in the active sequence to guarantee correct recovery
-      if (config.mode === ManagementMode.MARTINGALE && lastLostBetInActiveSequence > 0) {
-        currentBet = lastLostBetInActiveSequence * mult;
-      } else {
-        currentBet = sequenceBaseBet * finalUnits;
-      }
-    }
-  }
-
-  // Ensure correct rounding relative to active layout
-  // Improvement: If N > 1, the base rounding unit should be initialChip rather than initialBet
-  // for all recovery modes, so we don't cause progression stagnation.
-  const isRecoveryMode = [
-    ManagementMode.MARTINGALE,
-    ManagementMode.FIBONACCI,
-    ManagementMode.D_ALEMBERT,
-    ManagementMode.CYCLIC,
-    ManagementMode.SISTEMA_2_GANHOS,
-    ManagementMode.SISTEMA_2U_REC1,
-    ManagementMode.OSCARS_GRIND,
-    ManagementMode.LABOUCHERE,
-    ManagementMode.NIVEL_FIXO_RECUPERACAO,
-    ManagementMode.STAR_2_2,
-    ManagementMode.STAR_2_0,
-    ManagementMode.DUTCH,
-    ManagementMode.PADOVAN
-  ].includes(config.mode);
-
-  const roundingUnit = (isBaccarat || N === 1 || isRecoveryMode) ? initialChip : initialBet;
-  currentBet = Math.max(roundingUnit, Math.round(currentBet / roundingUnit) * roundingUnit);
-
-  if (isRecoveryMode && currentLevel > 0 && N > 1) {
-    const chipStep = overrideInitialChip !== undefined ? overrideInitialChip : (config.minChip || 0.10);
-    const rawIndividualBet = currentBet / N;
-    // Round UP the individual chip to ensure it covers the recovery requirement or matches approximately
-    const individualChip = Math.ceil(Number(rawIndividualBet.toFixed(4)) / chipStep) * chipStep;
-    currentBet = Number((individualChip * N).toFixed(2));
-  }
-
-  if (config.minBet !== undefined && config.minBet > 0) {
-    currentBet = Math.max(config.minBet, currentBet);
-  }
-  if (config.maxBet !== undefined && config.maxBet > 0) {
-    currentBet = Math.min(config.maxBet, currentBet);
-  }
-  currentBet = Number(currentBet.toFixed(2));
-
-  return {
-    currentBetSize: currentBet,
-    consecutiveWins,
-    currentLevel,
-    fibIndex,
-    runningProfit,
-    maxRunningProfit,
-    labouchereList,
-    cycleProfit,
-    cycleLoss,
-    sequenceBaseBet
-  };
+  return state;
 };
 
 /**
@@ -1702,17 +1267,22 @@ export const calculateStopLossForLossSequence = (
 ): StopLossSequenceCalculation => {
   const isBaccarat = config.gameTarget === GameType.BACCARAT;
   const N = Math.max(1, positionCount);
-  const chip = baseChip > 0 ? baseChip : 0.10;
-  const multiplier = config.multiplier || 2;
-  const N_losses = Math.max(1, lossCount);
+  const chip = baseChip > 0 ? safeRoundMoney(baseChip) : 0.10;
+  const multiplier = 2;
+  const N_losses = Math.max(1, Math.min(MAX_MANAGEMENT_LEVELS, Math.floor(lossCount)));
 
-  const fibSequence = generateFibonacciSequence(Math.max(30, N_losses + 5));
-  const padovanSequence = generatePadovanSequence(Math.max(30, N_losses + 5));
-  const star22Seq = [1, 1, 2, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
-  const star20Seq = [1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 7, 9, 12, 16, 21, 28, 37, 49, 65, 86, 114, 151, 200, 265, 351, 465, 616, 816];
+  const seqLen = Math.max(105, N_losses + 5);
+  const fibSequence = generateFibonacciSequence(seqLen);
+  const padovanSequence = generatePadovanSequence(seqLen);
+  const star22Seq = generateStar22Sequence(seqLen);
+  const star20Seq = generateStar20Sequence(seqLen);
   let labList = (config.customLabouchereSequence && config.customLabouchereSequence.length > 0)
     ? [...config.customLabouchereSequence]
     : [1, 2, 3];
+
+  let kellyBalance = (config as any).initialBalance && (config as any).initialBalance > 0
+    ? (config as any).initialBalance
+    : 1000;
 
   let accumulatedLoss = 0;
   const steps: StopLossStepDetail[] = [];
@@ -1720,84 +1290,77 @@ export const calculateStopLossForLossSequence = (
   for (let i = 1; i <= N_losses; i++) {
     let units = 1.0;
 
-    const hasManual = config.manualGaleChips && config.manualGaleChips[i - 1] !== undefined && config.manualGaleChips[i - 1] !== null && config.manualGaleChips[i - 1] > 0;
-
-    if (hasManual) {
-      units = config.manualGaleChips![i - 1];
-    } else {
-      switch (config.mode) {
-        case ManagementMode.MARTINGALE:
-          units = Math.pow(multiplier, i - 1);
-          break;
-        case ManagementMode.FIBONACCI:
-          units = fibSequence[i - 1] || fibSequence[fibSequence.length - 1];
-          break;
-        case ManagementMode.FIXED:
-        case ManagementMode.OSCARS_GRIND:
-        case ManagementMode.REVERSE_MARTINGALE:
-        case ManagementMode.SYSTEM_1326:
-        case ManagementMode.KELLY_CRITERION:
-          units = 1.0;
-          break;
-        case ManagementMode.CYCLIC: {
-          const cycle = [1, 2, 4, 8, 16];
-          units = cycle[(i - 1) % cycle.length] || 1;
-          break;
-        }
-        case ManagementMode.SISTEMA_2_GANHOS:
-        case ManagementMode.D_ALEMBERT:
-        case ManagementMode.NIVEL_FIXO_RECUPERACAO:
-          units = i;
-          break;
-        case ManagementMode.SISTEMA_2U_REC1:
-          units = 1 + 2 * (i - 1);
-          break;
-        case ManagementMode.STAR_2_2: {
-          units = (i - 1) < star22Seq.length ? star22Seq[i - 1] : star22Seq[star22Seq.length - 1];
-          break;
-        }
-        case ManagementMode.STAR_2_0: {
-          units = (i - 1) < star20Seq.length ? star20Seq[i - 1] : star20Seq[star20Seq.length - 1];
-          break;
-        }
-        case ManagementMode.DUTCH: {
-          const dutchIdx = Math.floor((i - 1) / 3);
-          units = 1 + dutchIdx * 2;
-          break;
-        }
-        case ManagementMode.PADOVAN: {
-          units = (i - 1) < padovanSequence.length ? padovanSequence[i - 1] : padovanSequence[padovanSequence.length - 1];
-          break;
-        }
-        case ManagementMode.SOROS:
-          units = Math.pow(multiplier, i - 1);
-          break;
-        case ManagementMode.LABOUCHERE: {
-          if (labList.length === 0) labList = [1, 2, 3];
-          units = labList.length === 1 ? labList[0] : labList[0] + labList[labList.length - 1];
-          labList.push(units);
-          break;
-        }
-        default:
-          units = i;
-          break;
+    switch (config.mode) {
+      case ManagementMode.MARTINGALE:
+        units = Math.pow(multiplier, i - 1);
+        break;
+      case ManagementMode.FIBONACCI:
+        units = fibSequence[i - 1] || fibSequence[fibSequence.length - 1];
+        break;
+      case ManagementMode.FIXED:
+      case ManagementMode.OSCARS_GRIND:
+      case ManagementMode.SOROS:
+      case ManagementMode.REVERSE_MARTINGALE:
+      case ManagementMode.SYSTEM_1326:
+        units = 1.0; // On consecutive losses, these modes stay at or reset to 1 unit
+        break;
+      case ManagementMode.KELLY_CRITERION: {
+        const minMain = safeRoundMoney(chip * N);
+        const kellyMain = safeRoundMoney(Math.max(minMain, kellyBalance * 0.02));
+        units = kellyMain / Math.max(0.01, chip * N);
+        break;
       }
+      case ManagementMode.CYCLIC: {
+        const cycle = [1, 2, 4, 8, 16];
+        units = cycle[(i - 1) % cycle.length] || 1;
+        break;
+      }
+      case ManagementMode.SISTEMA_2_GANHOS:
+      case ManagementMode.D_ALEMBERT:
+      case ManagementMode.NIVEL_FIXO_RECUPERACAO:
+        units = i;
+        break;
+      case ManagementMode.SISTEMA_2U_REC1:
+        units = 1 + 2 * (i - 1);
+        break;
+      case ManagementMode.STAR_2_2:
+        units = star22Seq[i - 1] || star22Seq[star22Seq.length - 1];
+        break;
+      case ManagementMode.STAR_2_0:
+        units = star20Seq[i - 1] || star20Seq[star20Seq.length - 1];
+        break;
+      case ManagementMode.DUTCH: {
+        const dutchIdx = Math.floor((i - 1) / 3);
+        units = 1 + dutchIdx * 2;
+        break;
+      }
+      case ManagementMode.PADOVAN:
+        units = padovanSequence[i - 1] || padovanSequence[padovanSequence.length - 1];
+        break;
+      case ManagementMode.LABOUCHERE: {
+        if (labList.length === 0) labList = [1, 2, 3];
+        units = labList.length === 1 ? labList[0] : labList[0] + labList[labList.length - 1];
+        labList.push(units);
+        break;
+      }
+      default:
+        units = i;
+        break;
     }
 
-    const levelChipValue = Number((chip * units).toFixed(2));
-    const mainBet = Number((levelChipValue * N).toFixed(2));
+    const levelChipValue = safeRoundMoney(chip * units);
+    const mainBet = safeRoundMoney(levelChipValue * N);
     
-    let protectionBet = 0;
-    if (!isBaccarat) {
-      if (config.coverZero) {
-        protectionBet = Number((levelChipValue * (config.unitsZero !== undefined ? config.unitsZero : 1.0)).toFixed(2));
-      }
-    } else if (isBaccarat && config.coverTie) {
-      protectionBet = Number((levelChipValue * (config.unitsTier !== undefined ? config.unitsTier : 1.0)).toFixed(2));
-    }
+    const protUnits = getProtectionUnitsForConfig(config, isBaccarat);
+    const protectionBet = protUnits > 0
+      ? safeRoundMoney(levelChipValue * protUnits)
+      : 0;
 
-    const totalStepBet = Number((mainBet + protectionBet).toFixed(2));
-    accumulatedLoss = Number((accumulatedLoss + totalStepBet).toFixed(2));
+    const totalStepBet = safeRoundMoney(mainBet + protectionBet);
+    accumulatedLoss = safeRoundMoney(accumulatedLoss + totalStepBet);
+    if (config.mode === ManagementMode.KELLY_CRITERION) {
+      kellyBalance = Math.max(chip * N, kellyBalance - totalStepBet);
+    }
 
     steps.push({
       step: i,
@@ -1860,12 +1423,12 @@ export const getOverrideChipForSignal = (sig: any, config: ManagementConfig): nu
   return baseChip;
 };
 
-export const getPositionCountForSignal = (sig: any): number => {
-  if (!sig) return 11;
-
-  if (sig.gameType === GameType.BACCARAT) {
+export const getPositionCountForSignal = (sig: any, gameType?: GameType): number => {
+  if (gameType === GameType.BACCARAT || sig?.gameType === GameType.BACCARAT) {
     return 1;
   }
+
+  if (!sig) return 11;
 
   const ent = sig.entry ? String(sig.entry).toLowerCase().trim() : '';
   const pat = sig.patternName ? String(sig.patternName).toLowerCase().trim() : '';
@@ -1937,13 +1500,14 @@ export const getPositionCountForSignal = (sig: any): number => {
     return 4;
   }
 
-  // 2. External Bets / Traditional Table Bets (Red, Black, Even, Odd, High, Low, Dozens, Columns, etc.)
+  // 2. External Bets / Traditional Table Bets (Red, Black, Even, Odd, High, Low, Dozens, Columns, Baccarat P/B/T, etc.)
   // These are single bet spots on the layout, costing exactly 1 chip.
   const isExternalOrSimple = 
     ent === 'odd' || ent === 'even' || ent === 'red' || ent === 'black' || ent === 'high' || ent === 'low' ||
-    ent === 'ímpar' || ent === 'impar' || ent === 'par' || ent === 'vermelho' || ent === 'preto' ||
+    ent === 'ímpar' || ent === 'impar' || ent === 'par' || ent === 'vermelho' || ent === 'preto' || 
     ent === 'maior' || ent === 'menor' || ent === 'player' || ent === 'banker' ||
-    ent === 'jogador' || ent === 'banca' || ent === 'empate' ||
+    ent === 'jogador' || ent === 'banca' || ent === 'empate' || ent === 'tie' || ent === 'tier' ||
+    ent === 'p' || ent === 'b' || ent === 't' ||
     ent.includes('red') || ent.includes('black') ||
     ent.includes('vermelho') || ent.includes('preto') || 
     ent.includes('par') || ent.includes('impar') || ent.includes('ímpar') || 
@@ -1954,6 +1518,7 @@ export const getPositionCountForSignal = (sig: any): number => {
     ent.includes('coluna') || ent.includes('1-12') || ent.includes('13-24') || ent.includes('25-36') ||
     ent.includes('player') || ent.includes('banker') ||
     ent.includes('jogador') || ent.includes('banca') || ent.includes('empate') ||
+    ent.includes('tie') || ent.includes('tier') ||
     cat.includes('externa') || cat.includes('dozen') || cat.includes('coluna') || cat.includes('dúzia');
 
   if (isExternalOrSimple) {

@@ -347,7 +347,7 @@ export function getInitialMinedBaccaratStrategies(): Strategy[] {
  * Mines and backtests patterns against history.
  * Returns ranked mined patterns with full stats and high assertiveness filtering.
  */
-export function mineBaccaratPatterns(history: GameResult[]): MinedBaccaratPattern[] {
+export function mineBaccaratPatterns(history: GameResult[], minWinRate: number = 70): MinedBaccaratPattern[] {
   if (!history) return [];
 
   // If history is less than 3, return candidates with baseline template values
@@ -371,8 +371,45 @@ export function mineBaccaratPatterns(history: GameResult[]): MinedBaccaratPatter
     }));
   }
 
+  // Slice to the newest 300 rounds so 20,000-round rolling buffers never freeze the UI
+  const recentWindow = history.slice(0, 300);
   // Chronological order: index 0 is oldest, index N-1 is newest
-  const chrono = [...history].reverse();
+  const chrono = [...recentWindow].reverse();
+
+  const maxEvaluationRounds = 60;
+  const minStep = Math.min(2, chrono.length - 1);
+  const startIdx = Math.max(minStep, chrono.length - maxEvaluationRounds);
+
+  // Precompute road structures once per step (shared across all 13 candidates)
+  const stepSnapshots: Array<{
+    subHist: GameResult[];
+    actualResult: BaccaratOutcome;
+    bigRoadCells: BigRoadCell[];
+    bigEyeSignals: ('RED' | 'BLUE')[];
+    smallRoadSignals: ('RED' | 'BLUE')[];
+    cockroachSignals: ('RED' | 'BLUE')[];
+  }> = [];
+
+  for (let i = startIdx; i < chrono.length; i++) {
+    const subHist = chrono.slice(0, i);
+    const baccHistItems = subHist.map(h => ({ result: h.result }));
+    const { cells: bigRoadCells } = buildBigRoad(baccHistItems);
+
+    const bigRoadOccupied: boolean[][] = Array.from({ length: 6 }, () => Array(Math.max(12, bigRoadCells.length + 2)).fill(false));
+    bigRoadCells.forEach(c => {
+      if (c.row < 6 && c.col < bigRoadOccupied[0].length) bigRoadOccupied[c.row][c.col] = true;
+    });
+
+    stepSnapshots.push({
+      subHist,
+      actualResult: parseBaccaratResult(chrono[i].result),
+      bigRoadCells,
+      bigEyeSignals: computeDerivedRoadSignals(bigRoadCells, bigRoadOccupied, 1),
+      smallRoadSignals: computeDerivedRoadSignals(bigRoadCells, bigRoadOccupied, 2),
+      cockroachSignals: computeDerivedRoadSignals(bigRoadCells, bigRoadOccupied, 3)
+    });
+  }
+
   const minedResults: MinedBaccaratPattern[] = [];
 
   for (const candidate of CANDIDATE_PATTERNS) {
@@ -382,42 +419,20 @@ export function mineBaccaratPatterns(history: GameResult[]): MinedBaccaratPatter
     let ties = 0;
     let lastPredictedEntry: 'PLAYER' | 'BANKER' | 'TIE' = 'BANKER';
 
-    // Walk history incrementally using a sliding window limit of the last 60 rounds to prevent O(N^2) lag on massive databases
-    const maxEvaluationRounds = 60;
-    const minStep = Math.min(2, chrono.length - 1);
-    const startIdx = Math.max(minStep, chrono.length - maxEvaluationRounds);
-
-    for (let i = startIdx; i < chrono.length; i++) {
-      const subHist = chrono.slice(0, i);
-      
-      // Calculate roads for this sub-history window
-      const baccHistItems = subHist.map(h => ({ result: h.result }));
-      const { cells: bigRoadCells } = buildBigRoad(baccHistItems);
-      
-      const bigRoadOccupied: boolean[][] = Array.from({ length: 6 }, () => Array(Math.max(12, bigRoadCells.length + 2)).fill(false));
-      bigRoadCells.forEach(c => {
-        if (c.row < 6 && c.col < bigRoadOccupied[0].length) bigRoadOccupied[c.row][c.col] = true;
-      });
-
-      const bigEyeSignals = computeDerivedRoadSignals(bigRoadCells, bigRoadOccupied, 1);
-      const smallRoadSignals = computeDerivedRoadSignals(bigRoadCells, bigRoadOccupied, 2);
-      const cockroachSignals = computeDerivedRoadSignals(bigRoadCells, bigRoadOccupied, 3);
-
+    for (const snap of stepSnapshots) {
       const prediction = candidate.evaluator(
-        subHist, 
-        bigRoadCells, 
-        bigEyeSignals, 
-        smallRoadSignals, 
-        cockroachSignals
+        snap.subHist,
+        snap.bigRoadCells,
+        snap.bigEyeSignals,
+        snap.smallRoadSignals,
+        snap.cockroachSignals
       );
 
       if (prediction) {
         totalOccurrences++;
         lastPredictedEntry = prediction;
 
-        // Check actual next outcome at index `i`
-        const actualResult = parseBaccaratResult(chrono[i].result);
-        
+        const actualResult = snap.actualResult;
         if (actualResult === ('T' as BaccaratOutcome)) {
           ties++;
         } else if (
@@ -450,7 +465,7 @@ export function mineBaccaratPatterns(history: GameResult[]): MinedBaccaratPatter
       ties,
       assertiveness,
       confidence: totalOccurrences > 0 ? Math.min(95, Math.max(0, Math.round(assertiveness))) : 0,
-      isActive: totalOccurrences === 0 || assertiveness > 60, // Auto-activate strategies only with assertiveness > 60%
+      isActive: totalOccurrences === 0 || assertiveness >= minWinRate, // Auto-activate strategies only with assertiveness >= minWinRate%
       ruleCode: candidate.id,
       triggerCondition: (hist: GameResult[]) => evaluateMinedPatternTrigger(candidate.id, hist)
     });
@@ -471,8 +486,8 @@ export function mineBaccaratPatterns(history: GameResult[]): MinedBaccaratPatter
  * Converts mined Baccarat patterns into standard `Strategy` objects for the store/engine.
  */
 export function convertMinedPatternsToStrategies(mined: MinedBaccaratPattern[]): Strategy[] {
-  // Exclui automaticamente padrões minerados com assertividade abaixo de 40% (quando testados com 2+ ocorrências)
-  const filtered = mined.filter(m => m.totalOccurrences < 2 || m.assertiveness >= 40);
+  // Exclui automaticamente padrões minerados com assertividade abaixo de 40% apenas quando testados com 5+ ocorrências
+  const filtered = mined.filter(m => m.totalOccurrences < 5 || m.assertiveness >= 40);
   return filtered.map(m => ({
     id: `mined-baccarat-${m.id}`,
     name: m.name,

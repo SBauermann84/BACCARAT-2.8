@@ -295,7 +295,7 @@ export const learningService = {
   /**
    * Find the most assertive historical pattern for the current history synchronously (0ms latency)
    */
-  getRecommendedEntrySync(gameType: string, historyOrSequence: any[]): HistoricalRecommendation | null {
+  getRecommendedEntrySync(gameType: string, historyOrSequence: any[], minWinRate: number = 70): HistoricalRecommendation | null {
     this.hydrate();
     if (!historyOrSequence || historyOrSequence.length < 2) return null;
 
@@ -352,7 +352,7 @@ export const learningService = {
 
             const winRate = total > 0 ? (bestCount / total) * 100 : 0;
 
-            if (winRate >= 65 && bestCount >= 2) {
+            if (winRate >= minWinRate && bestCount >= 2) {
               const mapped = mapRouletteOutcomeToEntry(dim, bestOutcome, seq, label, winRate, bestCount, k);
               if (mapped) {
                 candidates.push(mapped);
@@ -396,7 +396,7 @@ export const learningService = {
 
           const winRate = total > 0 ? (bestCount / total) * 100 : 0;
 
-          if (winRate >= 65 && bestCount >= 2) {
+          if (winRate >= minWinRate && bestCount >= 2) {
             const entry = bestOutcome === 'B' ? 'BANKER' : bestOutcome === 'P' ? 'PLAYER' : 'TIE';
             const displaySeq = seq.map(s => s === 'B' ? 'Banca' : s === 'P' ? 'Player' : 'Empate').join(' ➔ ');
             candidates.push({
@@ -430,8 +430,8 @@ export const learningService = {
   /**
    * Find the most assertive historical pattern for the current history (Async wrapper)
    */
-  async getRecommendedEntry(gameType: string, historyOrSequence: any[]): Promise<HistoricalRecommendation | null> {
-    return this.getRecommendedEntrySync(gameType, historyOrSequence);
+  async getRecommendedEntry(gameType: string, historyOrSequence: any[], minWinRate: number = 70): Promise<HistoricalRecommendation | null> {
+    return this.getRecommendedEntrySync(gameType, historyOrSequence, minWinRate);
   }
 };
 

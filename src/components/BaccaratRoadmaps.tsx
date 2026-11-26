@@ -46,57 +46,49 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = ({ history }) =
   const lastSmallCell = smallRoadGrid.cells[smallRoadGrid.cells.length - 1];
   const lastCockroachCell = cockroachGrid.cells[cockroachGrid.cells.length - 1];
 
-  // Helper function to scroll container to show active results dynamically from start to end
-  const scrollToActiveResult = (el: HTMLDivElement | null, lastCol: number, colWidth: number) => {
+  // Scroll container so the exact DOM element of the latest result stays visible
+  const scrollContainerToLastCell = (el: HTMLDivElement | null) => {
     if (!el) return;
-    // Right edge of the latest occupied column (+ 3 extra buffer columns)
-    const targetRightEdge = (lastCol + 3) * colWidth;
-    const clientWidth = el.clientWidth;
-    
-    if (targetRightEdge <= clientWidth) {
+    const lastCellEl = el.querySelector<HTMLElement>('[data-last-cell="true"]');
+    if (!lastCellEl) {
       el.scrollLeft = 0;
-    } else {
-      const desiredScrollLeft = targetRightEdge - clientWidth;
-      const maxScrollLeft = el.scrollWidth - clientWidth;
-      el.scrollLeft = Math.min(maxScrollLeft, Math.max(0, desiredScrollLeft));
+      return;
+    }
+
+    const elRect = el.getBoundingClientRect();
+    const cellRect = lastCellEl.getBoundingClientRect();
+    const cellRightRelative = (cellRect.right - elRect.left) + el.scrollLeft;
+    const cellLeftRelative = (cellRect.left - elRect.left) + el.scrollLeft;
+    const rightBuffer = 40;
+    const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+
+    if (maxScrollLeft === 0) {
+      el.scrollLeft = 0;
+      return;
+    }
+
+    if (cellRightRelative + rightBuffer > el.scrollLeft + el.clientWidth) {
+      const desired = cellRightRelative + rightBuffer - el.clientWidth;
+      el.scrollLeft = Math.min(maxScrollLeft, Math.max(0, desired));
+    } else if (cellLeftRelative < el.scrollLeft) {
+      el.scrollLeft = Math.max(0, cellLeftRelative - 16);
     }
   };
 
-  // Sync scroll on history or activeTab updates
+  // Sync scroll on all 5 roadmap grids whenever history or activeTab updates
   useEffect(() => {
     const syncScrolls = () => {
-      if (containerRef.current) {
-        const beadLastCol = history.length > 0 ? Math.floor((history.length - 1) / 6) : 0;
-        const bigLastCol = bigRoadCells.length > 0 ? bigMaxCol : 0;
-        const bigEyeLastCol = bigEyeGrid.cells.length > 0 ? bigEyeGrid.maxCol : 0;
-        const smallLastCol = smallRoadGrid.cells.length > 0 ? smallRoadGrid.maxCol : 0;
-        const cockroachLastCol = cockroachGrid.cells.length > 0 ? cockroachGrid.maxCol : 0;
-
-        const scrollables = containerRef.current.querySelectorAll<HTMLDivElement>('.overflow-x-auto');
-        scrollables.forEach(el => {
-          const roadType = el.getAttribute('data-road-type');
-          if (roadType === 'bead') {
-            scrollToActiveResult(el, beadLastCol, 34);
-          } else if (roadType === 'big') {
-            scrollToActiveResult(el, bigLastCol, 28);
-          } else if (roadType === 'bigeye') {
-            scrollToActiveResult(el, bigEyeLastCol, 24);
-          } else if (roadType === 'small') {
-            scrollToActiveResult(el, smallLastCol, 24);
-          } else if (roadType === 'cockroach') {
-            scrollToActiveResult(el, cockroachLastCol, 24);
-          }
-        });
-
-        const maxCol = Math.max(beadLastCol, bigLastCol);
-        scrollToActiveResult(containerRef.current, maxCol, 34);
-      }
+      if (!containerRef.current) return;
+      const scrollables = containerRef.current.querySelectorAll<HTMLDivElement>('[data-road-type]');
+      scrollables.forEach((el) => scrollContainerToLastCell(el));
     };
 
-    syncScrolls();
-    const t1 = setTimeout(syncScrolls, 50);
-    const t2 = setTimeout(syncScrolls, 150);
+    const rafId = requestAnimationFrame(syncScrolls);
+    const t1 = setTimeout(syncScrolls, 60);
+    const t2 = setTimeout(syncScrolls, 180);
+
     return () => {
+      cancelAnimationFrame(rafId);
       clearTimeout(t1);
       clearTimeout(t2);
     };
@@ -137,11 +129,8 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = ({ history }) =
     const lastIdx = history.length - 1;
     const lastR = lastIdx >= 0 ? lastIdx % 6 : -1;
     const lastC = lastIdx >= 0 ? Math.floor(lastIdx / 6) : -1;
-    const beadLastCol = history.length > 0 ? Math.floor((history.length - 1) / 6) : 0;
-
     return (
       <div 
-        ref={el => scrollToActiveResult(el, beadLastCol, 34)}
         data-road-type="bead"
         className="w-full overflow-x-auto custom-scrollbar pb-1"
       >
@@ -150,11 +139,12 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = ({ history }) =
             const r = i % 6;
             const c = Math.floor(i / 6);
             const cell = beadGrid[r][c];
-            const isLast = cell && r === lastR && c === lastC;
+            const isLast = Boolean(cell && r === lastR && c === lastC);
 
             return (
               <div 
-                key={`bead-${r}-${c}`} 
+                key={`bead-${r}-${c}`}
+                data-last-cell={isLast ? 'true' : undefined}
                 className={`w-7 h-7 rounded flex items-center justify-center text-xs font-black transition-all ${
                   cell === 'P' ? 'bg-blue-600 text-white shadow-[0_1.5px_6px_rgba(37,99,235,0.3)]' :
                   cell === 'B' ? 'bg-red-600 text-white shadow-[0_1.5px_6px_rgba(220,38,38,0.3)]' :
@@ -178,11 +168,8 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = ({ history }) =
     bigRoadCells.forEach(cell => {
       gridMap.set(`${cell.row},${cell.col}`, cell);
     });
-    const bigLastCol = bigRoadCells.length > 0 ? bigMaxCol : 0;
-
     return (
       <div 
-        ref={el => scrollToActiveResult(el, bigLastCol, 28)}
         data-road-type="big"
         className="w-full overflow-x-auto custom-scrollbar pb-1"
       >
@@ -191,11 +178,12 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = ({ history }) =
             const r = idx % 6;
             const c = Math.floor(idx / 6);
             const cell = gridMap.get(`${r},${c}`);
-            const isLast = lastBigCell && cell && lastBigCell.row === r && lastBigCell.col === c;
+            const isLast = Boolean(lastBigCell && cell && lastBigCell.row === r && lastBigCell.col === c);
 
             return (
               <div 
-                key={`big-${r}-${c}`} 
+                key={`big-${r}-${c}`}
+                data-last-cell={isLast ? 'true' : undefined}
                 className="w-6 h-6 rounded flex items-center justify-center text-[10px] font-black bg-white/[0.02] border border-white/[0.04] relative shrink-0"
               >
                 {cell && (
@@ -236,11 +224,9 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = ({ history }) =
     });
 
     const lastCell = gridData.cells[gridData.cells.length - 1];
-    const derivedLastCol = gridData.cells.length > 0 ? gridData.maxCol : 0;
 
     return (
       <div 
-        ref={el => scrollToActiveResult(el, derivedLastCol, 24)}
         data-road-type={type}
         className="w-full overflow-x-auto custom-scrollbar pb-1"
       >
@@ -249,11 +235,12 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = ({ history }) =
             const r = idx % 6;
             const c = Math.floor(idx / 6);
             const cell = cellMap.get(`${r},${c}`);
-            const isLast = lastCell && cell && lastCell.row === r && lastCell.col === c;
+            const isLast = Boolean(lastCell && cell && lastCell.row === r && lastCell.col === c);
 
             return (
               <div 
-                key={`${type}-${r}-${c}`} 
+                key={`${type}-${r}-${c}`}
+                data-last-cell={isLast ? 'true' : undefined}
                 className={`w-5 h-5 rounded flex items-center justify-center bg-white/[0.02] border border-white/[0.04] shrink-0 ${
                   isLast ? 'ring-1 ring-amber-400 bg-amber-400/10' : ''
                 }`}
@@ -441,11 +428,11 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = ({ history }) =
       {/* Main Display Container */}
       <div 
         ref={containerRef}
-        className="w-full overflow-x-auto custom-scrollbar p-3 bg-black/40 rounded-2xl border border-white/5 max-w-full"
+        className="w-full p-3 bg-black/40 rounded-2xl border border-white/5 max-w-full"
       >
         {/* Visão Completa Tab */}
         {activeTab === 'all' && (
-          <div className="space-y-4 min-w-[620px]">
+          <div className="space-y-4 w-full">
             {/* Row 1: Bead Plate + Big Road */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
               {/* Bead Plate */}

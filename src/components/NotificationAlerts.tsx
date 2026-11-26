@@ -25,7 +25,7 @@ export const NotificationAlerts: React.FC<NotificationAlertsProps> = ({
   onClearAll
 }) => {
   return (
-    <div className="fixed top-24 right-6 z-55 max-w-sm w-full pointer-events-none flex flex-col gap-3">
+    <div className="fixed bottom-5 right-5 z-55 max-w-sm w-full pointer-events-none flex flex-col gap-3">
       <AnimatePresence>
         {alerts.map((alert) => {
           const isSuccess = alert.type === 'success';

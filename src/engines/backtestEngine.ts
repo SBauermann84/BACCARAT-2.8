@@ -1,9 +1,9 @@
-import { GameResult, Strategy, GameType, ManagementConfig, ManagementMode } from '../types';
+import { GameResult, Strategy, GameType, ManagementConfig, ManagementMode, RiskProfile } from '../types';
 import { checkWin, findMostProbableEntry } from './statsEngine';
-import { checkBaccaratPattern, strategyEngine, getCoveredNumbersForStrategy, evaluateCustomTriggers, calculateCoverage, calculateStrategyRepetition, calculatePerformance, calculateStrategyDelay } from './strategyEngine';
+import { checkBaccaratPattern, evaluateBaccaratSequencePattern, normalizeBaccaratOutcome, strategyEngine, getCoveredNumbersForStrategy, evaluateCustomTriggers, calculateCoverage, calculateStrategyRepetition, calculatePerformance, calculateStrategyDelay } from './strategyEngine';
 import { evaluateMinedPatternTrigger } from './baccaratPatternMiningEngine';
 import { trendAnalysisEngine } from './trendAnalysisEngine';
-import { calculateProportionalCoverage, getInitialProgressionState, updateProgressionState, calculateCumulativeGaleLoss, calculatePayoutRatioForEntry, getPositionCountForSignal, calculateRacetrackPayoutMultiplier } from './progressionEngine';
+import { calculateProportionalCoverage, getInitialProgressionState, updateProgressionState, calculateCumulativeGaleLoss, calculatePayoutRatioForEntry, getPositionCountForSignal, calculateRacetrackPayoutMultiplier, clampManagementLevels } from './progressionEngine';
 import { getEnrichedRules } from '../lib/rulesEnricher';
 
 const defaultBankrollMetrics = {
@@ -24,17 +24,19 @@ export const runSingleBacktestSimulation = (
   stopLoss?: number,
   gales?: number
 ) => {
-  let managementConfig = originalManagementConfig;
+  let managementConfig = originalManagementConfig
+    ? { ...originalManagementConfig, levels: clampManagementLevels(originalManagementConfig.levels) }
+    : undefined;
   if (gales !== undefined && originalManagementConfig) {
+    const clampedGales = clampManagementLevels(gales);
     managementConfig = {
       ...originalManagementConfig,
-      mode: gales > 0 ? ManagementMode.MARTINGALE : ManagementMode.FIXED,
-      levels: gales
+      mode: clampedGales > 0 ? ManagementMode.MARTINGALE : ManagementMode.FIXED,
+      levels: clampedGales
     };
   }
 
-  // Set gales to default limit from managementConfig if it is undefined (to prevent fallback to 0)
-  gales = gales !== undefined ? gales : (managementConfig ? Math.max(0, managementConfig.levels) : 2);
+  gales = gales !== undefined ? clampManagementLevels(gales) : (managementConfig ? clampManagementLevels(managementConfig.levels) : 2);
 
   const isMartingale = managementConfig && managementConfig.mode === ManagementMode.MARTINGALE;
 
@@ -46,7 +48,7 @@ export const runSingleBacktestSimulation = (
   // Dynamic realistic starting balance for the simulation
   const baseBet = managementConfig?.initialBet || 10;
   const positionCount = getStrategyPositionCount(strategy);
-  const minChip = managementConfig?.minChip || (strategy.gameType === GameType.BACCARAT ? 0.20 : 0.10);
+  const minChip = managementConfig?.minChip || (strategy.gameType === GameType.BACCARAT ? 1.00 : 0.10);
   
   // Calculate total cost of single initial entry
   let initialEntryCost = baseBet;
@@ -59,7 +61,7 @@ export const runSingleBacktestSimulation = (
   // The simulated bankroll scales dynamically with the entry cost and selected management config
   let simulatedBankroll = 1000;
   if (managementConfig) {
-    const galeCost = calculateCumulativeGaleLoss(managementConfig, 10000);
+    const galeCost = calculateCumulativeGaleLoss(managementConfig, 10000, positionCount);
     // Standard starting bankroll: Gale Cost + 30 units of initial entry cost to provide a safe buffer
     simulatedBankroll = Math.max(galeCost + (initialEntryCost * 30), initialEntryCost * 50);
   } else {
@@ -125,9 +127,6 @@ export const runSingleBacktestSimulation = (
 
   let progState = managementConfig ? getInitialProgressionState(managementConfig) : null;
   
-  // For Martingale gale cycle tracking:
-  const maxGalesAllowed = gales ?? 0;
-  let currentGaleIndex = 0;
   let maxGaleReached = 0;
 
   // Uncapped / absolute gale tracking to recover the session:
@@ -210,11 +209,11 @@ export const runSingleBacktestSimulation = (
       if (mostAssertive && mostAssertive.confidence >= 70) {
         shouldBet = true;
         roundPositionCount = 1;
-        roundPayoutRatio = 1;
         const actualStr = String(actualResult).toUpperCase();
         const entryUpper = mostAssertive.entry.toUpperCase();
         const isActualTie = actualStr === 'TIE' || actualStr === 'T' || actualStr === 'EMPATE' || actualStr === 'E';
         const isEntryTie = entryUpper === 'TIE' || entryUpper === 'T' || entryUpper === 'EMPATE';
+        roundPayoutRatio = isEntryTie ? 8 : (entryUpper === 'BANKER' || entryUpper === 'B') ? 0.95 : 1;
         
         win = (entryUpper === 'PLAYER' || entryUpper === 'P') && (actualStr === 'PLAYER' || actualStr === 'P') ||
               (entryUpper === 'BANKER' || entryUpper === 'B') && (actualStr === 'BANKER' || actualStr === 'B') ||
@@ -235,7 +234,7 @@ export const runSingleBacktestSimulation = (
     else if (strategy.id === 'system-roulette-probability') {
       const bestProbability = findMostProbableEntry(subHistory, 'roulette');
       
-      if (bestProbability && bestProbability.confidence > 64) {
+      if (bestProbability && bestProbability.confidence >= 70) {
         shouldBet = true;
         roundPayoutRatio = calculatePayoutRatioForEntry(bestProbability.entry);
         const entryUpper = bestProbability.entry.toUpperCase();
@@ -287,14 +286,14 @@ export const runSingleBacktestSimulation = (
     else if (strategy.id === 'system-baccarat-probability') {
       const bestProbability = findMostProbableEntry(subHistory, 'baccarat');
       
-      if (bestProbability && bestProbability.confidence > 64) {
+      if (bestProbability && bestProbability.confidence >= 70) {
         shouldBet = true;
         roundPositionCount = 1;
-        roundPayoutRatio = 1;
         const entryUpper = bestProbability.entry.toUpperCase();
         const actualStr = String(actualResult).toUpperCase();
         const isActualTie = actualStr === 'TIE' || actualStr === 'T' || actualStr === 'EMPATE' || actualStr === 'E';
         const isEntryTie = entryUpper === 'TIE' || entryUpper === 'T' || entryUpper === 'EMPATE';
+        roundPayoutRatio = isEntryTie ? 8 : (entryUpper === 'BANKER' || entryUpper === 'B') ? 0.95 : 1;
         
         win = (entryUpper === 'PLAYER' || entryUpper === 'P') && (actualStr === 'PLAYER' || actualStr === 'P') ||
               (entryUpper === 'BANKER' || entryUpper === 'B') && (actualStr === 'BANKER' || actualStr === 'B') ||
@@ -349,7 +348,7 @@ export const runSingleBacktestSimulation = (
               }
             }
             const wr = total > 0 ? (maxC / total) * 100 : 0;
-            if (total >= 2 && wr >= 65) {
+            if (total >= 2 && wr >= 70) {
               if (!bestCand || wr > bestCand.winRate || (wr === bestCand.winRate && maxC > bestCand.count)) {
                 bestCand = { dim: d, target: bestOut, winRate: wr, count: maxC };
               }
@@ -428,7 +427,7 @@ export const runSingleBacktestSimulation = (
               bestOut = out;
             }
           }
-          if (total >= 2 && (maxC / total) >= 0.65) {
+          if (total >= 2 && (maxC / total) >= 0.70) {
             targetOutcome = bestOut;
             break;
           }
@@ -438,11 +437,11 @@ export const runSingleBacktestSimulation = (
       if (targetOutcome !== null) {
         shouldBet = true;
         roundPositionCount = 1;
-        roundPayoutRatio = 1;
         const actualStr = actualOutcome;
         const entryUpper = targetOutcome;
         const isActualTie = actualStr === 'T';
         const isEntryTie = entryUpper === 'T';
+        roundPayoutRatio = isEntryTie ? 8 : entryUpper === 'B' ? 0.95 : 1;
 
         win = (entryUpper === 'P' && actualStr === 'P') ||
               (entryUpper === 'B' && actualStr === 'B') ||
@@ -607,7 +606,7 @@ export const runSingleBacktestSimulation = (
       if (bestTrigger !== null) {
          shouldBet = true;
          roundPositionCount = 1;
-         roundPayoutRatio = 1;
+         roundPayoutRatio = bestTrigger === 'BANKER' ? 0.95 : 1;
          const actualStr = String(actualResult).toUpperCase();
          const isActualTie = actualStr === 'TIE' || actualStr === 'T' || actualStr === 'EMPATE' || actualStr === 'E';
          win = (bestTrigger === 'PLAYER' && (actualStr === 'PLAYER' || actualStr === 'P')) ||
@@ -634,6 +633,8 @@ export const runSingleBacktestSimulation = (
           if (trigger) {
             signal = trigger === 'BANKER' ? 'B' : trigger === 'PLAYER' ? 'P' : 'T';
           }
+        } else if (enrichedRules?.sequencePattern && Array.isArray(enrichedRules.sequencePattern) && enrichedRules.sequencePattern.length > 0 && enrichedRules?.predictedEntry) {
+          signal = evaluateBaccaratSequencePattern(enrichedRules.sequencePattern, enrichedRules.predictedEntry, subHistory);
         } else if (enrichedRules?.predictedEntry) {
           const pEntry = String(enrichedRules.predictedEntry).toUpperCase();
           signal = pEntry === 'BANKER' || pEntry === 'B' ? 'B' : pEntry === 'PLAYER' || pEntry === 'P' ? 'P' : 'T';
@@ -644,9 +645,9 @@ export const runSingleBacktestSimulation = (
         if (signal) {
           shouldBet = true;
           roundPositionCount = 1;
-          roundPayoutRatio = 1;
+          roundPayoutRatio = signal === 'T' ? 8 : signal === 'B' ? 0.95 : 1;
           const actualStr = String(actualResult).toUpperCase();
-          const isActualTie = actualStr === 'TIE' || actualStr === 'T' || actualStr === 'EMPATE' || actualStr === 'E';
+          const isActualTie = actualStr === 'TIE' || actualStr === 'T' || actualStr === 'EMPATE' || actualStr === 'E' || actualStr === 'TIER';
           win = (signal === 'P' && (actualStr === 'PLAYER' || actualStr === 'P')) ||
                 (signal === 'B' && (actualStr === 'BANKER' || actualStr === 'B')) ||
                 (signal === 'T' && isActualTie);
@@ -690,7 +691,7 @@ export const runSingleBacktestSimulation = (
           }
 
           const finalConfidence = (strategyAssertivity * 0.4) + (trendConfidence * 0.6);
-          const isTriggered = finalConfidence >= 64;
+          const isTriggered = finalConfidence >= 70;
 
           if (isTriggered) {
             shouldBet = true;
@@ -706,42 +707,31 @@ export const runSingleBacktestSimulation = (
     // 2. UNIFIED SIMULATION AND METRICS PROCESSING (APPLIES TO ALL STRATEGIES)
     if (shouldBet) {
       totalRoundsCount++;
+      const isPush = win === undefined && spinProfit === 0;
 
-      // Track the uncapped consecutive losses (gales) needed to turn a streak into a win
-      if (win) {
-        absoluteMaxGaleNeeded = Math.max(absoluteMaxGaleNeeded, currentGaleStreak);
-        currentGaleStreak = 0;
-      } else {
-        currentGaleStreak++;
-        absoluteMaxGaleNeeded = Math.max(absoluteMaxGaleNeeded, currentGaleStreak);
-      }
-
-      // A. Update Win/Loss stats flatly for every individual bet operation (matches roulette panel)
-      if (win) {
-        wins++;
-        currentConsecutiveLosses = 0;
-        if (!withPauseHasStopped) {
-          winsWithPause++;
-        }
-      } else {
-        losses++;
-        currentConsecutiveLosses++;
-        maxConsecutiveLosses = Math.max(maxConsecutiveLosses, currentConsecutiveLosses);
-        if (!withPauseHasStopped) {
-          lossesWithPause++;
-        }
-      }
-
-      // Track Martingale levels separately for progression and maximum gale analysis in background
-      if (isMartingale) {
+      if (!isPush) {
+        // Track the uncapped consecutive losses (gales) needed to turn a streak into a win
         if (win) {
-          currentGaleIndex = 0; // Reset Martingale cycle
+          absoluteMaxGaleNeeded = Math.max(absoluteMaxGaleNeeded, currentGaleStreak);
+          currentGaleStreak = 0;
         } else {
-          if (currentGaleIndex < maxGalesAllowed) {
-            currentGaleIndex++;
-            maxGaleReached = Math.max(maxGaleReached, currentGaleIndex);
-          } else {
-            currentGaleIndex = 0; // Reset martingale to level 0 (Gales exceeded)
+          currentGaleStreak++;
+          absoluteMaxGaleNeeded = Math.max(absoluteMaxGaleNeeded, currentGaleStreak);
+        }
+
+        // A. Update Win/Loss stats flatly for every individual bet operation
+        if (win) {
+          wins++;
+          currentConsecutiveLosses = 0;
+          if (!withPauseHasStopped) {
+            winsWithPause++;
+          }
+        } else {
+          losses++;
+          currentConsecutiveLosses++;
+          maxConsecutiveLosses = Math.max(maxConsecutiveLosses, currentConsecutiveLosses);
+          if (!withPauseHasStopped) {
+            lossesWithPause++;
           }
         }
       }
@@ -768,19 +758,18 @@ export const runSingleBacktestSimulation = (
         }
       }
 
-      // E. Update progression state engine
-      if (managementConfig && progState) {
-        // For martingale, we pass the levels override to avoid early force-reset from progressionEngine itself,
-        // since our master loop authoritatively handles gale limits and cycles.
-        const activeConfig = isMartingale ? { ...managementConfig, levels: 999 } : managementConfig;
-        progState = updateProgressionState(progState, win, spinProfit, activeConfig, roundPositionCount, undefined, roundPayoutRatio);
-        
-        // If we reset our gale cycle, we must reset progState bet size back to initial bet size
-        if (isMartingale && currentGaleIndex === 0) {
-          const freshState = getInitialProgressionState(managementConfig);
-          progState.currentBetSize = freshState.currentBetSize;
-          progState.currentLevel = 0;
-        }
+      // E. Update progression state engine authoritatively (respecting 0..100 levels, keepAtMaxGale & original rules)
+      if (!isPush && managementConfig && progState) {
+        progState = updateProgressionState(
+          progState,
+          win,
+          spinProfit,
+          managementConfig,
+          roundPositionCount,
+          undefined,
+          roundPayoutRatio
+        );
+        maxGaleReached = Math.max(maxGaleReached, progState.currentLevel || 0);
       }
     }
   }
@@ -869,55 +858,45 @@ export const runBacktest = (
     const getSafeBankrollMetrics = (maxG: number) => {
       const positionCount = getStrategyPositionCount(strategy);
       const baseBet = originalManagementConfig?.initialBet || 10;
-      const levelsCount = originalManagementConfig?.levels || 3;
-      const configuredGales = Math.max(0, levelsCount);
+      const configuredGales = clampManagementLevels(originalManagementConfig?.levels);
 
       const getCost = (galesCount: number) => {
+        const cappedGales = Math.min(100, Math.max(0, Math.floor(galesCount)));
         if (!originalManagementConfig) {
-          return baseBet * positionCount * (galesCount + 1);
+          return baseBet * positionCount * (cappedGales + 1);
         }
-        
+
         const config = {
           ...originalManagementConfig,
+          levels: cappedGales,
           gameTarget: strategy.gameType
         };
-        let state = getInitialProgressionState(config);
+        let state = getInitialProgressionState(config, positionCount);
         let total = 0;
-        
+
+        const predictedEntry = String((strategy.rules as any)?.predictedEntry || '').toUpperCase();
         const strategyPayoutRatio = strategy.gameType === GameType.BACCARAT
-          ? 1
+          ? ((predictedEntry === 'TIE' || predictedEntry === 'T' || predictedEntry === 'EMPATE' || predictedEntry === 'TIER') ? 8 : (predictedEntry === 'BANKER' || predictedEntry === 'B') ? 0.95 : 1)
           : positionCount < 36
             ? (36 - positionCount) / positionCount
             : 1;
-        
-        for (let i = 0; i <= galesCount; i++) {
+
+        for (let i = 0; i <= cappedGales; i++) {
           const bet = state.currentBetSize;
           total += bet;
-          
-          const isWinBased = config.mode === ManagementMode.SOROS;
-          const win = isWinBased ? true : false;
-          let spinProfit = 0;
-          if (win) {
-            if (strategy.gameType === GameType.ROULETTE) {
-              spinProfit = bet * (36 - positionCount) / positionCount;
-            } else {
-              spinProfit = bet;
-            }
-          } else {
-            spinProfit = -bet;
-          }
-          
-          state = updateProgressionState(state, win, spinProfit, config, positionCount, undefined, strategyPayoutRatio);
+          state = updateProgressionState(state, false, -bet, config, positionCount, undefined, strategyPayoutRatio);
         }
         return total;
       };
       
       const safeGalesForBankroll = Math.max(configuredGales, maxG);
       const realBankrollNeeded = getCost(safeGalesForBankroll);
+      const observedBankrollNeeded = getCost(maxG);
 
       return {
         maxGaleNeeded: maxG,
         realBankrollNeeded,
+        observedBankrollNeeded,
         safeBankrollConservative: getCost(safeGalesForBankroll + 2),
         safeBankrollModerate: getCost(safeGalesForBankroll + 1),
         safeBankrollAggressive: realBankrollNeeded
@@ -925,6 +904,8 @@ export const runBacktest = (
     };
 
     const bankrollMetrics = getSafeBankrollMetrics(mainSim.absoluteMaxGaleNeeded);
+    const rawRoi = (mainSim.totalProfit / Math.max(1, bankrollMetrics.observedBankrollNeeded)) * 100;
+    const normalizedRoi = Math.abs(rawRoi) < 0.05 ? 0 : Number(rawRoi.toFixed(1));
 
     return {
       winRate: mainSim.winRate,
@@ -932,7 +913,7 @@ export const runBacktest = (
       losses: mainSim.losses,
       totalProfit: mainSim.totalProfit,
       maxDrawdown: mainSim.maxDrawdown,
-      roi: (mainSim.totalProfit / Math.max(1, bankrollMetrics.realBankrollNeeded)) * 100,
+      roi: normalizedRoi,
       ...bankrollMetrics,
       autoPauseSim: mainSim.autoPauseSim
     };
@@ -984,3 +965,717 @@ export const runBacktestAsync = (
     }, 10);
   });
 };
+
+// ============================================================================
+// COMPARATIVE SIMULATOR ACROSS ALL 18 MANAGEMENT MODES WITH AI SIGNALS
+// ============================================================================
+
+export interface ManagementModeSimResult {
+  mode: ManagementMode;
+  label: string;
+  winRate10: number;
+  stopLossRate: number;
+  positiveRate: number;
+  maxRecoveryLevel: number;
+  avgPeakLevel: number;
+  maxDrawdownPct: number;
+  avgProfit: number;
+  score: number;
+}
+
+export interface StrategyBaseSummary {
+  id: string;
+  name: string;
+  isCustom: boolean;
+  isAdaptive: boolean;
+  winRate: number;
+  totalEntries: number;
+  wins: number;
+  losses: number;
+  targetLabel: string;
+}
+
+export interface ManagementComparisonOptions {
+  strategies?: Strategy[];
+  sourceMode?: 'COMBINED' | 'CREATED_STRATEGIES' | 'AI_ONLY' | string;
+}
+
+export interface ManagementComparisonSummary {
+  bankrollAmount: number;
+  initialBet: number;
+  target10Amount: number;
+  stopLoss50Amount: number;
+  signalsAnalyzed: number;
+  aiBaseWinRate: number;
+  sessionsSimulated: number;
+  historyCount: number;
+  sourceMode: string;
+  sourceLabel: string;
+  bestOverallMode: ManagementModeSimResult | null;
+  bestFor10Mode: ManagementModeSimResult | null;
+  bestLowRiskMode: ManagementModeSimResult | null;
+  strategySummaries: StrategyBaseSummary[];
+  modes: ManagementModeSimResult[];
+}
+
+export const MANAGEMENT_MODE_LABELS: Record<ManagementMode, string> = {
+  [ManagementMode.MARTINGALE]: 'Martingale',
+  [ManagementMode.SOROS]: 'Soros (Acumulação)',
+  [ManagementMode.FIBONACCI]: 'Fibonacci',
+  [ManagementMode.FIXED]: 'Mão Fixa',
+  [ManagementMode.CYCLIC]: 'Cíclico [1-2-4-8-16]',
+  [ManagementMode.SISTEMA_2_GANHOS]: 'Sistema de 2 Ganhos',
+  [ManagementMode.SISTEMA_2U_REC1]: 'Sistema +2U / Rec -1U',
+  [ManagementMode.D_ALEMBERT]: "D'Alembert (+1 / -1)",
+  [ManagementMode.OSCARS_GRIND]: "Oscar's Grind",
+  [ManagementMode.LABOUCHERE]: 'Labouchere',
+  [ManagementMode.REVERSE_MARTINGALE]: 'Martingale Reverso',
+  [ManagementMode.SYSTEM_1326]: 'Sistema 1-3-2-6',
+  [ManagementMode.KELLY_CRITERION]: 'Critério de Kelly',
+  [ManagementMode.NIVEL_FIXO_RECUPERACAO]: 'NFR84 (Nível Fixo Rec.)',
+  [ManagementMode.STAR_2_2]: 'Estrela 2-2 (Star 2-2)',
+  [ManagementMode.STAR_2_0]: 'Estrela 2-0 (Star 2-0)',
+  [ManagementMode.DUTCH]: 'Dutch (Holandesa)',
+  [ManagementMode.PADOVAN]: 'Progressão Padovan'
+};
+
+interface AISignalOutcome {
+  isWin: boolean;
+  isPush: boolean;
+  payoutRatio: number;
+}
+
+function normalizeTargetChar(raw?: string): 'P' | 'B' | 'T' | null {
+  const s = String(raw || '').toUpperCase().trim();
+  if (!s) return null;
+  if (s === 'P' || s === 'PLAYER' || s === 'JOGADOR' || s === 'J') return 'P';
+  if (s === 'B' || s === 'BANKER' || s === 'BANCA' || s === 'BANQUEIRO') return 'B';
+  if (s === 'T' || s === 'TIE' || s === 'TIER' || s === 'EMPATE' || s === 'E') return 'T';
+  return null;
+}
+
+interface CompiledBaccaratStrategy {
+  id: string;
+  name: string;
+  isCustom: boolean;
+  isAdaptive: boolean;
+  isSystem: boolean;
+  seq: Array<'P' | 'B' | 'T'> | null;
+  fixedTarget: 'P' | 'B' | 'T' | null;
+  baccaratPattern: any[] | null;
+  minedId: string | null;
+  targetLabel: string;
+}
+
+function compileBaccaratStrategy(strategy: Strategy): CompiledBaccaratStrategy | null {
+  const enriched = getEnrichedRules(strategy.name, strategy.rules, GameType.BACCARAT);
+  const minedId = enriched?.minedId || (strategy.rules as any)?.minedId || null;
+  const seqRaw: string[] | undefined = Array.isArray(enriched?.sequencePattern) && enriched.sequencePattern.length > 0
+    ? enriched.sequencePattern
+    : (Array.isArray((strategy.rules as any)?.pattern) && (strategy.rules as any).pattern.length > 0
+      ? (strategy.rules as any).pattern
+      : undefined);
+
+  let seq: Array<'P' | 'B' | 'T'> | null = null;
+  if (seqRaw && seqRaw.length > 0) {
+    const normalized = seqRaw.map(v => normalizeTargetChar(v));
+    if (normalized.every(Boolean)) {
+      seq = normalized as Array<'P' | 'B' | 'T'>;
+    }
+  }
+
+  const rawTarget =
+    enriched?.predictedEntry ||
+    (strategy.rules as any)?.target ||
+    strategy.rules?.bets?.[0]?.target ||
+    strategy.rules?.bets?.[0]?.type;
+  const fixedTarget = normalizeTargetChar(rawTarget);
+  const baccaratPattern = Array.isArray(enriched?.baccaratPattern) && enriched.baccaratPattern.length > 0
+    ? enriched.baccaratPattern
+    : null;
+
+  const isSystem = Boolean(strategy.isSystem || strategy.id.startsWith('system-'));
+  const isAdaptive = strategy.id.startsWith('adaptive-') || strategy.id.startsWith('mined-');
+  const isCustom = !isSystem;
+
+  if (!seq && !fixedTarget && !baccaratPattern && !minedId && !isSystem) {
+    return null;
+  }
+
+  const targetLabel = fixedTarget === 'T'
+    ? 'Tie (8:1)'
+    : fixedTarget === 'B'
+      ? 'Banker'
+      : fixedTarget === 'P'
+        ? 'Player'
+        : 'Dinâmico';
+
+  return {
+    id: strategy.id,
+    name: strategy.name,
+    isCustom,
+    isAdaptive,
+    isSystem,
+    seq,
+    fixedTarget,
+    baccaratPattern,
+    minedId,
+    targetLabel
+  };
+}
+
+function evaluateCompiledBaccaratAt(
+  compiled: CompiledBaccaratStrategy,
+  outcomes: Array<'P' | 'B' | 'T'>,
+  chrono: GameResult[],
+  i: number,
+  tailSubHistory: GameResult[],
+  ngramCounts: Record<string, { P: number; B: number; T: number }>,
+  pDelay: number,
+  bDelay: number,
+  recentP: number,
+  recentB: number
+): 'P' | 'B' | 'T' | null {
+  if (compiled.id === 'system-baccarat-historical-base') {
+    for (let k = 4; k >= 2; k--) {
+      if (i < k) continue;
+      const key = outcomes.slice(i - k, i).join('-');
+      const st = ngramCounts[key];
+      if (!st) continue;
+      const total = st.P + st.B + st.T;
+      if (total < 2) continue;
+      if (st.P >= st.B && st.P >= st.T && (st.P / total) >= 0.70) return 'P';
+      if (st.B >= st.P && st.B >= st.T && (st.B / total) >= 0.70) return 'B';
+      if (st.T >= st.P && st.T >= st.B && (st.T / total) >= 0.70) return 'T';
+    }
+    return null;
+  }
+
+  if (compiled.id === 'system-baccarat-delay') {
+    if (pDelay >= 6 && pDelay >= bDelay) return 'P';
+    if (bDelay >= 6 && bDelay > pDelay) return 'B';
+    return null;
+  }
+
+  if (compiled.id === 'system-baccarat-trends') {
+    if (i < 6) return null;
+    if (recentP >= recentB + 4) return 'P';
+    if (recentB >= recentP + 4) return 'B';
+    return null;
+  }
+
+  if (compiled.id === 'system-baccarat-probability') {
+    if (i < 6) return null;
+    if (recentP >= recentB + 3) return 'B';
+    if (recentB >= recentP + 3) return 'P';
+    return null;
+  }
+
+  if (compiled.minedId) {
+    const trigger = evaluateMinedPatternTrigger(compiled.minedId, tailSubHistory);
+    return trigger ? normalizeTargetChar(trigger) : null;
+  }
+
+  if (compiled.seq && compiled.fixedTarget) {
+    const seqLen = compiled.seq.length;
+    if (i < seqLen) return null;
+    for (let k = 0; k < seqLen; k++) {
+      if (outcomes[i - seqLen + k] !== compiled.seq[k]) return null;
+    }
+    return compiled.fixedTarget;
+  }
+
+  if (compiled.baccaratPattern) {
+    const visualSubHistory = i >= 1 ? chrono.slice(Math.max(0, i - 48), i).reverse() : tailSubHistory;
+    const sig = checkBaccaratPattern(compiled.baccaratPattern, visualSubHistory);
+    return sig ? normalizeTargetChar(sig) : null;
+  }
+
+  if (compiled.fixedTarget) {
+    return i >= 1 ? compiled.fixedTarget : null;
+  }
+
+  return null;
+}
+
+function buildComparisonSignalStream(
+  history: GameResult[],
+  gameType: GameType,
+  strategies: Strategy[] = [],
+  sourceMode: string = 'COMBINED'
+): {
+  stream: AISignalOutcome[];
+  strategySummaries: StrategyBaseSummary[];
+  sourceLabel: string;
+} {
+  const filtered = history.filter(h => h.gameType === gameType);
+  if (filtered.length < 6) {
+    return {
+      stream: [],
+      strategySummaries: [],
+      sourceLabel: 'Aguardando Mín. 6 Rodadas'
+    };
+  }
+
+  const firstTs = filtered[0]?.timestamp || 0;
+  const lastTs = filtered[filtered.length - 1]?.timestamp || 0;
+  const chrono = firstTs > 0 && lastTs > 0 && firstTs !== lastTs
+    ? [...filtered].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
+    : [...filtered].reverse();
+
+  const stream: AISignalOutcome[] = [];
+
+  if (gameType === GameType.BACCARAT) {
+    const outcomes = chrono.map(h => normalizeBaccaratOutcome(h.result));
+    const ngramCounts: Record<string, { P: number; B: number; T: number }> = {};
+
+    const activeBaccaratStrategies = strategies
+      .filter(s => s.gameType === GameType.BACCARAT && s.isActive)
+      .map(s => compileBaccaratStrategy(s))
+      .filter((c): c is CompiledBaccaratStrategy => c !== null);
+
+    const createdOnly = activeBaccaratStrategies.filter(c => c.isCustom);
+    const selectedSpecific = sourceMode !== 'COMBINED' && sourceMode !== 'CREATED_STRATEGIES' && sourceMode !== 'AI_ONLY'
+      ? activeBaccaratStrategies.find(c => c.id === sourceMode) || null
+      : null;
+
+    const stratCounters: Record<string, { wins: number; losses: number }> = {};
+    for (const cs of activeBaccaratStrategies) {
+      stratCounters[cs.id] = { wins: 0, losses: 0 };
+    }
+
+    let pDelay = 0;
+    let bDelay = 0;
+    let recentP = 0;
+    let recentB = 0;
+
+    for (let i = 0; i < outcomes.length; i++) {
+      const actual = outcomes[i];
+      const tailSubHistory = i >= 1 ? chrono.slice(Math.max(0, i - 12), i).reverse() : [];
+
+      // Update per-strategy base statistics online (zero lookahead)
+      if (i >= 2 && activeBaccaratStrategies.length > 0) {
+        for (const cs of activeBaccaratStrategies) {
+          const pred = evaluateCompiledBaccaratAt(
+            cs,
+            outcomes,
+            chrono,
+            i,
+            tailSubHistory,
+            ngramCounts,
+            pDelay,
+            bDelay,
+            recentP,
+            recentB
+          );
+          if (pred) {
+            if (pred === 'T') {
+              if (actual === 'T') stratCounters[cs.id].wins++;
+              else stratCounters[cs.id].losses++;
+            } else if (actual !== 'T') {
+              if (actual === pred) stratCounters[cs.id].wins++;
+              else stratCounters[cs.id].losses++;
+            }
+          }
+        }
+      }
+
+      if (i >= 6) {
+        let chosenTarget: 'P' | 'B' | 'T' | null = null;
+
+        if (selectedSpecific) {
+          chosenTarget = evaluateCompiledBaccaratAt(
+            selectedSpecific,
+            outcomes,
+            chrono,
+            i,
+            tailSubHistory,
+            ngramCounts,
+            pDelay,
+            bDelay,
+            recentP,
+            recentB
+          );
+        } else if (sourceMode === 'CREATED_STRATEGIES') {
+          const pool = createdOnly.length > 0 ? createdOnly : activeBaccaratStrategies;
+          for (const cs of pool) {
+            const pred = evaluateCompiledBaccaratAt(
+              cs,
+              outcomes,
+              chrono,
+              i,
+              tailSubHistory,
+              ngramCounts,
+              pDelay,
+              bDelay,
+              recentP,
+              recentB
+            );
+            if (pred) {
+              chosenTarget = pred;
+              break;
+            }
+          }
+        } else {
+          // AI_ONLY or COMBINED
+          if (sourceMode === 'COMBINED' && createdOnly.length > 0) {
+            for (const cs of createdOnly) {
+              const pred = evaluateCompiledBaccaratAt(
+                cs,
+                outcomes,
+                chrono,
+                i,
+                tailSubHistory,
+                ngramCounts,
+                pDelay,
+                bDelay,
+                recentP,
+                recentB
+              );
+              if (pred) {
+                chosenTarget = pred;
+                break;
+              }
+            }
+          }
+
+          if (!chosenTarget) {
+            let bestConf = 0;
+            for (let len = 6; len >= 2; len--) {
+              if (i < len) continue;
+              const key = outcomes.slice(i - len, i).join('-');
+              const stats = ngramCounts[key];
+              if (!stats) continue;
+
+              const decisivePB = stats.P + stats.B;
+              if (decisivePB >= (len <= 3 ? 3 : 2)) {
+                const pRate = stats.P / decisivePB;
+                const bRate = stats.B / decisivePB;
+                if (pRate >= 0.60 && pRate > bestConf) {
+                  bestConf = pRate;
+                  chosenTarget = 'P';
+                }
+                if (bRate >= 0.60 && bRate > bestConf) {
+                  bestConf = bRate;
+                  chosenTarget = 'B';
+                }
+              }
+              const totalAll = decisivePB + stats.T;
+              if (totalAll >= 2 && stats.T >= 2) {
+                const tRate = stats.T / totalAll;
+                if (tRate >= 0.28 && (tRate * 2.2) > bestConf) {
+                  bestConf = tRate * 2.2;
+                  chosenTarget = 'T';
+                }
+              }
+            }
+
+            if (!chosenTarget) {
+              const recent = outcomes.slice(Math.max(0, i - 12), i);
+              let swaps = 0;
+              let pHits = 0;
+              let bHits = 0;
+              for (let r = 0; r < recent.length; r++) {
+                if (recent[r] === 'P') pHits++;
+                else if (recent[r] === 'B') bHits++;
+                if (r > 0 && recent[r] !== recent[r - 1]) swaps++;
+              }
+              const last = outcomes[i - 1];
+              if (swaps >= Math.floor(recent.length * 0.65) && (last === 'P' || last === 'B')) {
+                chosenTarget = last === 'P' ? 'B' : 'P';
+              } else {
+                chosenTarget = pHits > bHits ? 'P' : 'B';
+              }
+            }
+          }
+        }
+
+        if (chosenTarget === 'T') {
+          stream.push({
+            isWin: actual === 'T',
+            isPush: false,
+            payoutRatio: 8
+          });
+        } else if (chosenTarget !== null) {
+          if (actual === 'T') {
+            stream.push({
+              isWin: false,
+              isPush: true,
+              payoutRatio: chosenTarget === 'B' ? 0.95 : 1
+            });
+          } else {
+            stream.push({
+              isWin: actual === chosenTarget,
+              isPush: false,
+              payoutRatio: chosenTarget === 'B' ? 0.95 : 1
+            });
+          }
+        }
+      }
+
+      // Update O(1) incremental N-grams and sliding window counters
+      for (let len = 2; len <= 6; len++) {
+        if (i < len) continue;
+        const key = outcomes.slice(i - len, i).join('-');
+        if (!ngramCounts[key]) ngramCounts[key] = { P: 0, B: 0, T: 0 };
+        ngramCounts[key][actual]++;
+      }
+
+      pDelay = actual === 'P' ? 0 : pDelay + 1;
+      bDelay = actual === 'B' ? 0 : bDelay + 1;
+      if (actual === 'P') recentP++;
+      if (actual === 'B') recentB++;
+      if (i >= 20) {
+        const dropped = outcomes[i - 20];
+        if (dropped === 'P') recentP = Math.max(0, recentP - 1);
+        if (dropped === 'B') recentB = Math.max(0, recentB - 1);
+      }
+    }
+
+    const strategySummaries: StrategyBaseSummary[] = activeBaccaratStrategies
+      .map(cs => {
+        const c = stratCounters[cs.id] || { wins: 0, losses: 0 };
+        const total = c.wins + c.losses;
+        const wr = total > 0 ? Number(((c.wins / total) * 100).toFixed(1)) : 0;
+        return {
+          id: cs.id,
+          name: cs.name,
+          isCustom: cs.isCustom,
+          isAdaptive: cs.isAdaptive,
+          winRate: wr,
+          totalEntries: total,
+          wins: c.wins,
+          losses: c.losses,
+          targetLabel: cs.targetLabel
+        };
+      })
+      .filter(s => s.totalEntries > 0)
+      .sort((a, b) => {
+        if (a.isCustom !== b.isCustom) return a.isCustom ? -1 : 1;
+        return b.winRate - a.winRate;
+      });
+
+    const sourceLabel = selectedSpecific
+      ? selectedSpecific.name
+      : sourceMode === 'CREATED_STRATEGIES'
+        ? (createdOnly.length > 0 ? `Estratégias Criadas (${createdOnly.length})` : 'Estratégias Ativas')
+        : sourceMode === 'AI_ONLY'
+          ? 'IA Adaptativa (2–6 Rodadas)'
+          : (createdOnly.length > 0
+              ? `Estratégias Criadas (${createdOnly.length}) + IA Adaptativa`
+              : 'IA Adaptativa (2–6 Rodadas)');
+
+    return { stream, strategySummaries, sourceLabel };
+  }
+
+  // Roulette fallback (if ever called with ROULETTE)
+  const sliced = chrono.slice(-1500);
+  for (let i = 10; i < sliced.length; i++) {
+    const subNewest = sliced.slice(Math.max(0, i - 37), i).reverse();
+    const trends = trendAnalysisEngine.getRouletteTrends(subNewest, true);
+    const sig = trends?.mostAssertive || findMostProbableEntry(subNewest, 'roulette');
+    if (sig && sig.entry) {
+      const isWin = checkWin(sliced[i].result, sig.entry);
+      const payoutRatio = calculatePayoutRatioForEntry(sig.entry);
+      stream.push({ isWin, isPush: false, payoutRatio });
+    }
+  }
+
+  return {
+    stream,
+    strategySummaries: [],
+    sourceLabel: 'IA Adaptativa'
+  };
+}
+
+export function runManagementModesComparison(
+  history: GameResult[],
+  gameType: GameType,
+  bankrollAmount: number,
+  options?: ManagementComparisonOptions
+): ManagementComparisonSummary {
+  const safeBankroll = Math.max(10, Number(bankrollAmount) || 1000);
+  const initialBet = Math.max(0.01, Number((safeBankroll * 0.01).toFixed(2)));
+  const target10Amount = Number((safeBankroll * 1.10).toFixed(2));
+  const stopLoss50Amount = Number((safeBankroll * 0.50).toFixed(2));
+
+  const sourceMode = options?.sourceMode || 'COMBINED';
+  const { stream, strategySummaries, sourceLabel } = buildComparisonSignalStream(
+    history,
+    gameType,
+    options?.strategies || [],
+    sourceMode
+  );
+  const decisiveSignals = stream.filter(s => !s.isPush);
+  const aiBaseWinRate = decisiveSignals.length > 0
+    ? Number(((decisiveSignals.filter(s => s.isWin).length / decisiveSignals.length) * 100).toFixed(1))
+    : 0;
+
+  if (stream.length < 3) {
+    return {
+      bankrollAmount: safeBankroll,
+      initialBet,
+      target10Amount,
+      stopLoss50Amount,
+      signalsAnalyzed: stream.length,
+      aiBaseWinRate,
+      sessionsSimulated: 0,
+      historyCount: history.length,
+      sourceMode,
+      sourceLabel,
+      bestOverallMode: null,
+      bestFor10Mode: null,
+      bestLowRiskMode: null,
+      strategySummaries,
+      modes: []
+    };
+  }
+
+  const allModes = Object.values(ManagementMode);
+  const POSITIVE_CYCLE_MODES = new Set<ManagementMode>([
+    ManagementMode.SOROS,
+    ManagementMode.REVERSE_MARTINGALE,
+    ManagementMode.SYSTEM_1326
+  ]);
+
+  const numSessions = Math.min(40, Math.max(10, stream.length));
+  const maxStepsPerSession = Math.min(400, Math.max(180, stream.length * 2));
+
+  const modeResults: ManagementModeSimResult[] = allModes.map(mode => {
+    const config: ManagementConfig & { initialBalance?: number } = {
+      mode,
+      profile: RiskProfile.MODERATE,
+      initialBet,
+      levels: POSITIVE_CYCLE_MODES.has(mode) ? 3 : 100,
+      multiplier: 2,
+      gameTarget: gameType,
+      keepAtMaxGale: true,
+      initialBalance: safeBankroll
+    };
+
+    let hit10Count = 0;
+    let hitStopLossCount = 0;
+    let positiveCount = 0;
+    let maxRecoveryLevel = 0;
+    let totalPeakLevels = 0;
+    let worstDrawdownPct = 0;
+    let totalSessionProfit = 0;
+
+    for (let s = 0; s < numSessions; s++) {
+      const startOffset = Math.floor((s * stream.length) / numSessions) % stream.length;
+      let state = getInitialProgressionState(config, 1);
+      let balance = safeBankroll;
+      let peakBalance = safeBankroll;
+      let sessionPeakLevel = 0;
+      let reached10 = false;
+      let hitStopLoss = false;
+
+      for (let step = 0; step < maxStepsPerSession; step++) {
+        const sig = stream[(startOffset + step) % stream.length];
+        if (sig.isPush) continue;
+
+        const stake = Math.min(balance, Math.max(0.01, state.currentBetSize));
+        const profit = sig.isWin ? stake * sig.payoutRatio : -stake;
+        balance = Number((balance + profit).toFixed(2));
+
+        if (balance > peakBalance) peakBalance = balance;
+        const ddPct = peakBalance > 0 ? ((peakBalance - balance) / peakBalance) * 100 : 0;
+        if (ddPct > worstDrawdownPct) worstDrawdownPct = ddPct;
+
+        state = updateProgressionState(
+          state,
+          sig.isWin,
+          profit,
+          config,
+          1,
+          undefined,
+          sig.payoutRatio
+        );
+
+        const lvl = state.currentLevel || 0;
+        if (lvl > sessionPeakLevel) sessionPeakLevel = lvl;
+        if (lvl > maxRecoveryLevel) maxRecoveryLevel = lvl;
+
+        if (balance >= target10Amount) {
+          reached10 = true;
+          break;
+        }
+        if (balance <= stopLoss50Amount) {
+          hitStopLoss = true;
+          break;
+        }
+      }
+
+      if (reached10) hit10Count++;
+      if (hitStopLoss) hitStopLossCount++;
+      if (!hitStopLoss && balance > safeBankroll) positiveCount++;
+      totalPeakLevels += sessionPeakLevel;
+      totalSessionProfit += (balance - safeBankroll);
+    }
+
+    const winRate10 = Number(((hit10Count / numSessions) * 100).toFixed(1));
+    const stopLossRate = Number(((hitStopLossCount / numSessions) * 100).toFixed(1));
+    const positiveRate = Number(((positiveCount / numSessions) * 100).toFixed(1));
+    const avgPeakLevel = Number((totalPeakLevels / numSessions).toFixed(1));
+    const avgProfit = Number((totalSessionProfit / numSessions).toFixed(2));
+    const clampedDrawdownPct = Number(Math.min(100, worstDrawdownPct).toFixed(1));
+
+    const score = Number((
+      (winRate10 * 0.55) +
+      (positiveRate * 0.45) -
+      (stopLossRate * 0.85) -
+      (clampedDrawdownPct * 0.15) -
+      (maxRecoveryLevel * 0.25)
+    ).toFixed(2));
+
+    return {
+      mode,
+      label: MANAGEMENT_MODE_LABELS[mode] || mode,
+      winRate10,
+      stopLossRate,
+      positiveRate,
+      maxRecoveryLevel,
+      avgPeakLevel,
+      maxDrawdownPct: clampedDrawdownPct,
+      avgProfit,
+      score
+    };
+  });
+
+  modeResults.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.stopLossRate !== b.stopLossRate) return a.stopLossRate - b.stopLossRate;
+    if (b.winRate10 !== a.winRate10) return b.winRate10 - a.winRate10;
+    return b.avgProfit - a.avgProfit;
+  });
+
+  const bestFor10Mode = [...modeResults].sort((a, b) => {
+    if (b.winRate10 !== a.winRate10) return b.winRate10 - a.winRate10;
+    if (a.stopLossRate !== b.stopLossRate) return a.stopLossRate - b.stopLossRate;
+    return b.avgProfit - a.avgProfit;
+  })[0] || null;
+
+  const bestLowRiskMode = [...modeResults].sort((a, b) => {
+    if (a.stopLossRate !== b.stopLossRate) return a.stopLossRate - b.stopLossRate;
+    if (a.maxDrawdownPct !== b.maxDrawdownPct) return a.maxDrawdownPct - b.maxDrawdownPct;
+    return b.positiveRate - a.positiveRate;
+  })[0] || null;
+
+  return {
+    bankrollAmount: safeBankroll,
+    initialBet,
+    target10Amount,
+    stopLoss50Amount,
+    signalsAnalyzed: stream.length,
+    aiBaseWinRate,
+    sessionsSimulated: numSessions,
+    historyCount: history.length,
+    sourceMode,
+    sourceLabel,
+    bestOverallMode: modeResults[0] || null,
+    bestFor10Mode,
+    bestLowRiskMode,
+    strategySummaries,
+    modes: modeResults
+  };
+}
