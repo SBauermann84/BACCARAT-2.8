@@ -7,14 +7,13 @@ import {
 } from '../engines/backtestEngine';
 import {
   Award,
-  AlertCircle,
   Trash2,
   Upload,
-  X,
-  History,
   TrendingUp,
   Layers
 } from 'lucide-react';
+import { BulkHistoryImportModal } from './BulkHistoryImportModal';
+import { BeadOutcome, buildSequentialBulkTimestamps } from '../utils/beadPlateImageParser';
 
 const MAX_HISTORY_CAPACITY = 20000;
 
@@ -25,21 +24,16 @@ export const BacktestOptimizationPanel: React.FC = () => {
     strategiesBaccarat,
     strategies,
     seedGameHistory,
-    resetBacktestHistory
+    resetBacktestHistory,
+    resetHistory
   } = useAppStore();
 
   const [comparisonBankroll, setComparisonBankroll] = React.useState<number>(1000);
   const [comparisonBankrollInput, setComparisonBankrollInput] = React.useState<string>('1000');
   const [sourceMode, setSourceMode] = React.useState<string>('COMBINED');
   const [statusFeedback, setStatusFeedback] = React.useState<string | null>(null);
-
-  // Modal state for optional bulk import
   const [isImportOpen, setIsImportOpen] = React.useState(false);
-  const [importText, setImportText] = React.useState('');
-  const [importOrderAsc, setImportOrderAsc] = React.useState(true);
-  const [clearBeforeImport, setClearBeforeImport] = React.useState(false);
-  const [importErrorMsg, setImportErrorMsg] = React.useState<string | null>(null);
-  const [importSuccessMsg, setImportSuccessMsg] = React.useState<string | null>(null);
+  const [showAllStrategies, setShowAllStrategies] = React.useState(false);
 
   // 20,000-round rolling accumulator synced directly with Mesa Baccarat AI
   const activeHistory = backtestHistoryBaccarat || [];
@@ -96,59 +90,36 @@ export const BacktestOptimizationPanel: React.FC = () => {
     notifyFeedback('Base acumulada de 20.000 rodadas limpa.');
   };
 
-  const handleConfirmImport = () => {
-    if (!importText.trim()) {
-      setImportErrorMsg('Insira os resultados para importar.');
-      return;
+  const handleBulkImportOutcomes = (outcomes: BeadOutcome[], clearBeforeImport: boolean) => {
+    if (!outcomes || outcomes.length === 0) return;
+
+    const now = Date.now();
+    const latestExistingTs = clearBeforeImport
+      ? 0
+      : Math.max(
+          activeHistory[0]?.timestamp || 0,
+          (historyBaccarat || [])[0]?.timestamp || 0
+        );
+    const timestamps = buildSequentialBulkTimestamps(outcomes.length, latestExistingTs, now);
+
+    const generatedResults: GameResult[] = outcomes.map((resVal, idx) => ({
+      id: `import-${timestamps[idx]}-${idx}-${Math.random().toString(36).substring(2, 7)}`,
+      gameType: GameType.BACCARAT,
+      result: resVal,
+      timestamp: timestamps[idx],
+      sessionId: 'bulk-import',
+      metadata: {}
+    }));
+
+    if (clearBeforeImport) {
+      resetHistory(GameType.BACCARAT);
+      resetBacktestHistory(GameType.BACCARAT);
     }
 
-    try {
-      const rawTokens = importText.split(/[,\s;\t\r\n]+/).map(t => t.trim()).filter(Boolean);
-      const parsedResults: Array<'P' | 'B' | 'T'> = [];
-
-      for (const token of rawTokens) {
-        const upper = token.toUpperCase();
-        if (upper === 'P' || upper === 'PLAYER' || upper === 'JOGADOR' || upper === 'J' || upper === 'AZUL') {
-          parsedResults.push('P');
-        } else if (upper === 'B' || upper === 'BANKER' || upper === 'BANCA' || upper === 'BANCO' || upper === 'VERMELHO') {
-          parsedResults.push('B');
-        } else if (upper === 'T' || upper === 'TIE' || upper === 'TIER' || upper === 'EMPATE' || upper === 'E' || upper === 'VERDE') {
-          parsedResults.push('T');
-        }
-      }
-
-      if (parsedResults.length === 0) {
-        setImportErrorMsg('Nenhum resultado válido encontrado. Use P, B ou T.');
-        return;
-      }
-
-      const itemsToSequence = importOrderAsc ? [...parsedResults] : [...parsedResults].reverse();
-      const baseNow = Date.now();
-      const generatedResults: GameResult[] = itemsToSequence.map((resVal, idx) => ({
-        id: `import-${baseNow}-${idx}-${Math.random().toString(36).substring(2, 7)}`,
-        gameType: GameType.BACCARAT,
-        result: resVal,
-        timestamp: baseNow - (itemsToSequence.length - 1 - idx) * 1000,
-        sessionId: 'bulk-import',
-        metadata: {}
-      }));
-
-      if (clearBeforeImport) {
-        resetBacktestHistory(GameType.BACCARAT);
-      }
-
-      seedGameHistory(GameType.BACCARAT, generatedResults);
-      setImportSuccessMsg(`${generatedResults.length.toLocaleString('pt-BR')} rodadas importadas e calculadas!`);
-      setImportText('');
-      setImportErrorMsg(null);
-
-      setTimeout(() => {
-        setImportSuccessMsg(null);
-        setIsImportOpen(false);
-      }, 1500);
-    } catch (err: any) {
-      setImportErrorMsg(`Erro ao importar: ${err?.message || err}`);
-    }
+    seedGameHistory(GameType.BACCARAT, generatedResults);
+    notifyFeedback(
+      `${generatedResults.length.toLocaleString('pt-BR')} rodadas importadas, padrões minerados e 18 modos recalculados!`
+    );
   };
 
   return (
@@ -445,69 +416,101 @@ export const BacktestOptimizationPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* Created / Active Strategies Individual Accuracy Comparison */}
-      {comparisonResult && comparisonResult.strategySummaries.length > 0 && (
-        <div className="bg-[#111111] border border-white/10 rounded-2xl p-5 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/5 pb-3">
-            <div className="flex items-center gap-2">
-              <Layers size={16} className="text-[#c6a34f] shrink-0" />
-              <h3 className="text-sm font-semibold text-white">
-                Assertividade Individual das Estratégias na Amostra Atual
-              </h3>
-            </div>
-            <span className="text-xs text-white/50">
-              Clique em uma estratégia para comparar os 18 modos exclusivamente com ela
-            </span>
-          </div>
+      {/* Created / Active Strategies Individual Accuracy, ROI & Best Management Mode */}
+      {comparisonResult && comparisonResult.strategySummaries.length > 0 && (() => {
+        const allSummaries = comparisonResult.strategySummaries;
+        const visibleSummaries = showAllStrategies ? allSummaries : allSummaries.slice(0, 9);
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
-            {comparisonResult.strategySummaries.slice(0, 9).map(strat => {
-              const isSelected = sourceMode === strat.id;
-              return (
+        return (
+          <div className="bg-[#111111] border border-white/10 rounded-2xl p-5 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-white/5 pb-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <Layers size={16} className="text-[#c6a34f] shrink-0" />
+                  <h3 className="text-sm font-semibold text-white">
+                    Assertividade, ROI e Melhor Gestão por Estratégia
+                  </h3>
+                </div>
+                <p className="text-xs text-white/50">
+                  Clique em qualquer card para comparar os 18 modos exclusivamente com essa estratégia
+                </p>
+              </div>
+              {allSummaries.length > 9 && (
                 <button
-                  key={strat.id}
                   type="button"
-                  onClick={() => setSourceMode(isSelected ? 'COMBINED' : strat.id)}
-                  className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer flex items-center justify-between gap-3 ${
-                    isSelected
-                      ? 'bg-[#c6a34f]/15 border-[#c6a34f]/60'
-                      : 'bg-black/40 border-white/10 hover:border-white/25'
-                  }`}
+                  onClick={() => setShowAllStrategies(prev => !prev)}
+                  className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-semibold text-[#c6a34f] whitespace-nowrap shrink-0 self-start sm:self-center cursor-pointer"
                 >
-                  <div className="min-w-0 space-y-1">
-                    <div className="text-xs font-semibold text-white truncate">
-                      {strat.name}
-                    </div>
-                    <div className="text-[11px] text-white/50 font-mono tabular-nums truncate">
-                      <span>{strat.isCustom ? 'Criada' : 'Sistema'}</span>
-                      <span aria-hidden="true" className="mx-1">·</span>
-                      <span>{strat.targetLabel}</span>
-                      <span aria-hidden="true" className="mx-1">·</span>
-                      <span>{strat.wins}W/{strat.losses}L</span>
-                    </div>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <div
-                      className={`text-sm font-black font-mono tabular-nums ${
-                        strat.winRate >= 65
-                          ? 'text-emerald-400'
-                          : strat.winRate >= 50
-                            ? 'text-amber-300'
-                            : 'text-red-400'
-                      }`}
-                    >
-                      {strat.winRate.toFixed(1)}%
-                    </div>
-                    <div className="text-[10px] text-white/40 font-mono tabular-nums">
-                      {strat.totalEntries} sinais
-                    </div>
-                  </div>
+                  {showAllStrategies ? 'Mostrar Top 9' : `Mostrar todas (${allSummaries.length})`}
                 </button>
-              );
-            })}
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {visibleSummaries.map(strat => {
+                const isSelected = sourceMode === strat.id;
+                const cleanRoi = Math.abs(strat.roi) < 0.05 ? 0 : strat.roi;
+                return (
+                  <button
+                    key={strat.id}
+                    type="button"
+                    onClick={() => setSourceMode(isSelected ? 'COMBINED' : strat.id)}
+                    className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-2.5 ${
+                      isSelected
+                        ? 'bg-[#c6a34f]/15 border-[#c6a34f]/60'
+                        : 'bg-black/40 border-white/10 hover:border-white/25'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="text-xs font-semibold text-white leading-snug line-clamp-2">
+                          {strat.name}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0 space-y-0.5">
+                        <div
+                          className={`text-sm font-black font-mono tabular-nums ${
+                            strat.winRate >= 65
+                              ? 'text-emerald-400'
+                              : strat.winRate >= 50
+                                ? 'text-amber-300'
+                                : 'text-red-400'
+                          }`}
+                        >
+                          {strat.winRate.toFixed(1)}%
+                        </div>
+                        <div
+                          className={`text-[11px] font-bold font-mono tabular-nums ${
+                            cleanRoi >= 0 ? 'text-emerald-400' : 'text-red-400'
+                          }`}
+                        >
+                          ROI {cleanRoi >= 0 ? '+' : ''}{cleanRoi.toFixed(1)}%
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-2 border-t border-white/5 text-[11px] font-mono tabular-nums">
+                      <span className="text-white/55">
+                        {strat.isCustom ? 'Criada' : 'Sistema'}
+                        <span aria-hidden="true" className="mx-1.5 text-white/30">·</span>
+                        {strat.targetLabel}
+                        <span aria-hidden="true" className="mx-1.5 text-white/30">·</span>
+                        {strat.wins}W/{strat.losses}L ({strat.totalEntries} sinais)
+                      </span>
+                      <span className="text-white/65">
+                        Melhor Gestão:{' '}
+                        <strong className="text-[#c6a34f]">
+                          {strat.bestManagementLabel || 'Mín. 3 sinais'}
+                        </strong>
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Results Section */}
       {!comparisonResult || comparisonResult.modes.length === 0 ? (
@@ -712,98 +715,11 @@ export const BacktestOptimizationPanel: React.FC = () => {
         </div>
       )}
 
-      {/* Bulk Import Modal */}
-      {isImportOpen && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-[#111111] border border-white/15 rounded-2xl p-6 w-full max-w-lg space-y-4 shadow-2xl relative">
-            <button
-              type="button"
-              aria-label="Fechar modal de importação"
-              onClick={() => {
-                setIsImportOpen(false);
-                setImportErrorMsg(null);
-              }}
-              className="absolute top-4 right-4 p-1.5 rounded-lg hover:bg-white/10 text-white/60 hover:text-white transition-colors cursor-pointer"
-            >
-              <X size={16} />
-            </button>
-
-            <div className="flex items-center gap-2 border-b border-white/10 pb-3">
-              <History size={18} className="text-[#c6a34f]" />
-              <h3 className="text-sm font-bold text-white">Importar Resultados em Massa (até 20.000)</h3>
-            </div>
-
-            <p className="text-xs text-white/65 leading-relaxed">
-              Cole abaixo os resultados separados por espaço, vírgula ou quebra de linha. Exemplo:{' '}
-              <strong className="font-mono text-white">P, B, T, P, P, B</strong> (P = Player, B = Banker, T = Tie).
-            </p>
-
-            <textarea
-              aria-label="Resultados para importação em massa"
-              value={importText}
-              onChange={(e) => setImportText(e.target.value)}
-              placeholder="Cole os resultados aqui (ex: P, B, T, P, B...)"
-              rows={6}
-              className="w-full bg-black border border-white/15 focus:border-[#c6a34f] outline-none text-xs rounded-xl p-3 text-white font-mono leading-relaxed"
-            />
-
-            <div className="flex flex-col sm:flex-row gap-3 pt-1">
-              <label className="flex items-center gap-2 cursor-pointer text-xs text-white/70">
-                <input
-                  type="checkbox"
-                  checked={clearBeforeImport}
-                  onChange={(e) => setClearBeforeImport(e.target.checked)}
-                  className="rounded border-white/20 text-[#c6a34f] bg-black focus:ring-[#c6a34f] w-3.5 h-3.5"
-                />
-                <span>Substituir histórico atual</span>
-              </label>
-
-              <label className="flex items-center gap-2 cursor-pointer text-xs text-white/70">
-                <input
-                  type="checkbox"
-                  checked={importOrderAsc}
-                  onChange={(e) => setImportOrderAsc(e.target.checked)}
-                  className="rounded border-white/20 text-[#c6a34f] bg-black focus:ring-[#c6a34f] w-3.5 h-3.5"
-                />
-                <span>Esquerda para direita = Antigo p/ Novo</span>
-              </label>
-            </div>
-
-            {importErrorMsg && (
-              <div className="p-3 bg-red-500/10 border border-red-500/30 text-red-300 rounded-xl text-xs font-medium flex items-center gap-2">
-                <AlertCircle size={14} className="shrink-0" />
-                <span>{importErrorMsg}</span>
-              </div>
-            )}
-
-            {importSuccessMsg && (
-              <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 rounded-xl text-xs font-medium text-center">
-                {importSuccessMsg}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 border-t border-white/10 pt-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsImportOpen(false);
-                  setImportErrorMsg(null);
-                }}
-                className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/15 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmImport}
-                className="px-4 py-2 bg-[#c6a34f] hover:bg-amber-400 text-black rounded-lg text-xs font-bold transition-colors cursor-pointer"
-              >
-                Importar e Calcular
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <BulkHistoryImportModal
+        isOpen={isImportOpen}
+        onClose={() => setIsImportOpen(false)}
+        onImport={handleBulkImportOutcomes}
+      />
     </div>
   );
 };

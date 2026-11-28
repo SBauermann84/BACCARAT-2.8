@@ -7,18 +7,23 @@ export const getEnrichedRules = (sName: string, sRules: any, itemGameType: GameT
   const hasTrigger = sRules && sRules.triggerConfig;
   const hasMined = sRules && sRules.minedId;
   const hasPredicted = sRules && sRules.predictedEntry;
-
-  // Check if strategy corresponds to a regional sector
-  const detectedSector = detectRegionalSector({ name: sName, entry: sName, rules: sRules });
-  if (detectedSector && REGIONAL_BETS_DEFINITIONS[detectedSector]) {
-    return {
-      ...(sRules || {}),
-      bets: REGIONAL_BETS_DEFINITIONS[detectedSector]
-    };
-  }
-
   const hasBets = sRules && sRules.bets && sRules.bets.length > 0;
-  if (hasBets || hasBac || hasSequencePattern || hasTrigger || hasMined || hasPredicted) return sRules;
+
+  if (itemGameType !== GameType.ROULETTE) {
+    if (hasBets || hasBac || hasSequencePattern || hasTrigger || hasMined || hasPredicted) {
+      return sRules;
+    }
+  } else {
+    // Check if Roulette strategy corresponds to a regional sector
+    const detectedSector = detectRegionalSector({ name: sName, entry: sName, rules: sRules });
+    if (detectedSector && REGIONAL_BETS_DEFINITIONS[detectedSector]) {
+      return {
+        ...(sRules || {}),
+        bets: REGIONAL_BETS_DEFINITIONS[detectedSector]
+      };
+    }
+    if (hasBets || hasBac || hasSequencePattern || hasTrigger || hasMined || hasPredicted) return sRules;
+  }
 
   const sNameLower = sName.toLowerCase();
   if (itemGameType === GameType.ROULETTE) {

@@ -1,6 +1,6 @@
 import React from 'react';
 import { GameType, GameResult, ManagementConfig, ManagementMode, RiskProfile } from '../types';
-import { getDynamicBetAndState, getProtectionUnitsForConfig, safeRoundMoney } from '../engines/progressionEngine';
+import { getDynamicBetAndState, updateProgressionState, getProtectionUnitsForConfig, safeRoundMoney } from '../engines/progressionEngine';
 import { Sparkles, ArrowRight, Shield, ShieldAlert, Undo2, RefreshCw, Check, ChevronLeft, ChevronRight } from 'lucide-react';
 import BaccaratRoadmaps from './BaccaratRoadmaps';
 import { useTranslation } from '../locales/translations';
@@ -73,39 +73,22 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
     : (signalEntryLower.includes('tie') || signalEntryLower === 't' || signalEntryLower === 'tier' || signalEntryLower.includes('empate') ? 8 : 1);
 
   // Dynamic progression calculations for Baccarat (positionCount is 1)
-  const currentState = getDynamicBetAndState(history, config, 1, undefined, activePayoutRatio);
+  const currentState = React.useMemo(
+    () => getDynamicBetAndState(history, config, 1, undefined, activePayoutRatio),
+    [history, config, activePayoutRatio]
+  );
   const currentBet = currentState.currentBetSize;
   const initialBet = safeRoundMoney(config.minChip || config.initialBet || 1.0);
 
-  // Simulate WIN
-  const simulatedWinHistory: GameResult[] = [
-    {
-      id: 'sim_win',
-      gameType,
-      result: 'PLAYER',
-      timestamp: Date.now(),
-      sessionId: 'sim',
-      metadata: {},
-      isWin: true
-    },
-    ...history
-  ];
-  const nextBetOnWin = getDynamicBetAndState(simulatedWinHistory, config, 1, undefined, activePayoutRatio).currentBetSize;
-
-  // Simulate LOSS
-  const simulatedLossHistory: GameResult[] = [
-    {
-      id: 'sim_loss',
-      gameType,
-      result: 'PLAYER',
-      timestamp: Date.now(),
-      sessionId: 'sim',
-      metadata: {},
-      isWin: false
-    },
-    ...history
-  ];
-  const nextBetOnLoss = getDynamicBetAndState(simulatedLossHistory, config, 1, undefined, activePayoutRatio).currentBetSize;
+  // O(1) next-step previews for WIN and LOSS without re-scanning full history
+  const nextBetOnWin = React.useMemo(
+    () => updateProgressionState(currentState, true, undefined, config, 1, undefined, activePayoutRatio).currentBetSize,
+    [currentState, config, activePayoutRatio]
+  );
+  const nextBetOnLoss = React.useMemo(
+    () => updateProgressionState(currentState, false, undefined, config, 1, undefined, activePayoutRatio).currentBetSize,
+    [currentState, config, activePayoutRatio]
+  );
 
   const getRiskLabel = (profile: RiskProfile) => {
     switch (profile) {
@@ -146,14 +129,13 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
     ? Number((tieCoverUnits * currentBet).toFixed(2))
     : 0;
 
-  const renderBaccaratGrid = () => {
-    const chronoHistory = [...history].reverse();
-    return (
-      <div className="w-full mb-4">
-        <BaccaratRoadmaps history={chronoHistory} />
-      </div>
-    );
-  };
+  const chronoHistory = React.useMemo(() => [...history].reverse(), [history]);
+
+  const renderBaccaratGrid = () => (
+    <div className="w-full mb-4">
+      <BaccaratRoadmaps history={chronoHistory} />
+    </div>
+  );
 
   return (
     <div className="bg-[#111111] relative overflow-hidden p-6 rounded-3xl border border-[#c6a34f]/10 shadow-[0_4px_24px_rgba(0,0,0,0.5)] space-y-6">

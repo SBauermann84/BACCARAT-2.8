@@ -9,9 +9,9 @@ import SignalsPanel from './components/SignalsPanel';
 import { ManagementPanel } from './components/ManagementPanel';
 import { findMostProbableEntry, checkWin } from './engines/statsEngine';
 import { calculateScore, generateSignal } from './engines/scoreEngine';
-import { getDynamicBetAndState, calculateProportionalCoverage, getInitialProgressionState, updateProgressionState, generateFibonacciSequence, generatePadovanSequence, generateStar22Sequence, generateStar20Sequence, clampManagementLevels, safeRoundMoney, getOverrideChipForSignal, calculatePayoutRatioForEntry, getPositionCountForSignal, getProtectionUnitsForConfig } from './engines/progressionEngine';
+import { getDynamicBetAndState, calculateProportionalCoverage, getInitialProgressionState, updateProgressionState, generateFibonacciSequence, generatePadovanSequence, generateStar22Sequence, generateStar20Sequence, clampManagementLevels, safeRoundMoney, getOverrideChipForSignal, calculatePayoutRatioForEntry, getPositionCountForSignal, getProtectionUnitsForConfig, getManagementLevelSummary } from './engines/progressionEngine';
 import { learningService } from './services/learningService';
-import { strategyEngine, StrategySignal } from './engines/strategyEngine';
+import { strategyEngine } from './engines/strategyEngine';
 import { getEnrichedRules } from './lib/rulesEnricher';
 import { trendAnalysisEngine } from './engines/trendAnalysisEngine';
 import { TrendAnalysisPanel } from './components/TrendAnalysisPanel';
@@ -28,7 +28,7 @@ import { getInitialMinedBaccaratStrategies } from './engines/baccaratPatternMini
 import { safeStorage } from './utils/safeStorage';
 
 import { Activity, Clock, Trash2, History as HistoryIcon, CheckCircle2, ShieldCheck, Plus, Minus, Settings, Edit3, BookOpen, TrendingUp, Calculator, Target, DollarSign, Percent, Scale, Sparkles, Award, ShieldAlert, Download, Trophy, AlertTriangle, RotateCcw, RefreshCw, Search, Filter, Grid, List, Cpu, Layers, Zap, Check, Flame, PauseCircle, PlayCircle, ChevronRight, Compass, BarChart3, FlaskConical } from 'lucide-react';
-import { runBacktest, runBacktestAsync, getStrategyPositionCount } from './engines/backtestEngine';
+import { runBacktest, runBacktestAsync, getStrategyPositionCount, runManagementModesComparison, StrategyBaseSummary } from './engines/backtestEngine';
 import { MotionConfig } from 'motion/react';
 import StrategyEditor from './components/StrategyEditor';
 import { NotificationAlerts, AlertsHistoryPanel, BacktestAlert } from './components/NotificationAlerts';
@@ -176,8 +176,9 @@ export default function App() {
   const backtestGameType = backtestSubTab;
   const [manualBaccaratTarget, setManualBaccaratTarget] = React.useState<BaccaratManualTarget>('AUTO');
 
-  const [historicalRecommendation, setHistoricalRecommendation] = React.useState<any>(null);
-  const [strategySignals, setStrategySignals] = React.useState<StrategySignal[]>([]);
+  const liveCalibrationTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const calibrationChunkTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const calibrationRunTokenRef = React.useRef(0);
   const [backtestResultRoulette, setBacktestResultRoulette] = React.useState<any>(null);
   const [backtestResultBaccarat, setBacktestResultBaccarat] = React.useState<any>(null);
 
@@ -458,7 +459,6 @@ export default function App() {
 
   const getManagementSequence = React.useCallback((chipSize: number, levels: number, strategyId: string, mode: ManagementMode) => {
     let positionCount = 1;
-    const multiplier = 2;
     const effectiveChip = safeRoundMoney(chipSize);
     if (strategyId === 'system-roulette-tpa84') {
       positionCount = 22;
@@ -501,7 +501,7 @@ export default function App() {
       let individualBetSize = effectiveChip;
 
       if (mode === ManagementMode.MARTINGALE || mode === ManagementMode.REVERSE_MARTINGALE) {
-        individualBetSize = effectiveChip * Math.pow(multiplier, i);
+        individualBetSize = effectiveChip * Math.pow(2, i);
       } else if (mode === ManagementMode.SOROS) {
         individualBetSize = effectiveChip * Math.pow(2, i);
       } else if (mode === ManagementMode.SYSTEM_1326) {
@@ -879,38 +879,65 @@ export default function App() {
   const [baccaratMCProgress, setBaccaratMCProgress] = React.useState(0);
   const [baccaratMCResults, setBaccaratMCResults] = React.useState<any>(null);
 
-  // State for evaluated strategies to prevent CPU-intensive backtests during render loops
-  const [evaluatedStrategies, setEvaluatedStrategies] = React.useState<any[]>([]);
+  // Lazily evaluate full-sample ROI + best management mode only when viewing the Estratégias tab
+  const strategySummaryById = React.useMemo(() => {
+    const map = new Map<string, StrategyBaseSummary>();
+    if (activeTab !== 'strategies') return map;
+    const sourceHist = (backtestHistoryBaccarat && backtestHistoryBaccarat.length >= 6)
+      ? backtestHistoryBaccarat
+      : historyBaccarat;
+    if (!sourceHist || sourceHist.length < 6) return map;
+    const baccaratStrats = ((strategiesBaccarat && strategiesBaccarat.length > 0 ? strategiesBaccarat : strategies) || [])
+      .filter(s => s.gameType === GameType.BACCARAT)
+      .map(s => ({ ...s, isActive: true }));
+    const comp = runManagementModesComparison(
+      sourceHist.slice(0, 1500),
+      GameType.BACCARAT,
+      bankroll.initialBalance || 1000,
+      { strategies: baccaratStrats, sourceMode: 'AI_ONLY' }
+    );
+    for (const s of comp.strategySummaries) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [activeTab, backtestHistoryBaccarat, historyBaccarat, strategiesBaccarat, strategies, bankroll.initialBalance]);
 
-  // Fast, lightweight strategy performance mapper for the strategies list
-  React.useEffect(() => {
-    const runCalculation = () => {
-      const result = (strategies || []).map(strat => {
-        const perf = strat.performance || { winRate: 0, totalEntries: 0, wins: 0, losses: 0, roi: 0, maxDrawdown: 0 };
-        return {
-          strat,
-          winRate: perf.winRate || 0,
-          totalEntries: perf.totalEntries || (perf.wins + perf.losses) || 0,
-          roi: perf.roi || 0,
-          wins: perf.wins || 0,
-          losses: perf.losses || 0,
-          maxDrawdown: perf.maxDrawdown || 0,
-          isTested: (perf.wins + perf.losses) > 0
-        };
-      });
+  // Synchronous memoized performance mapper (eliminates redundant second render cycle on every click)
+  const evaluatedStrategies = React.useMemo(() => {
+    const result = (strategies || []).map(strat => {
+      const perf = strat.performance || { winRate: 0, totalEntries: 0, wins: 0, losses: 0, roi: 0, maxDrawdown: 0 };
+      const compSummary = strategySummaryById.get(strat.id);
+      const storeEntries = perf.totalEntries || (perf.wins + perf.losses) || 0;
+      const useComp = Boolean(compSummary && compSummary.totalEntries > storeEntries);
 
-      result.sort((a, b) => {
-        if (a.isTested !== b.isTested) return a.isTested ? -1 : 1;
-        if (b.winRate !== a.winRate) return b.winRate - a.winRate;
-        if (b.roi !== a.roi) return b.roi - a.roi;
-        return b.totalEntries - a.totalEntries;
-      });
+      const winRate = useComp ? compSummary!.winRate : (perf.winRate || 0);
+      const totalEntries = useComp ? compSummary!.totalEntries : storeEntries;
+      const roi = useComp ? compSummary!.roi : (perf.roi || 0);
+      const wins = useComp ? compSummary!.wins : (perf.wins || 0);
+      const losses = useComp ? compSummary!.losses : (perf.losses || 0);
 
-      setEvaluatedStrategies(result);
-    };
+      return {
+        strat,
+        winRate,
+        totalEntries,
+        roi,
+        wins,
+        losses,
+        maxDrawdown: perf.maxDrawdown || 0,
+        bestManagementLabel: compSummary?.bestManagementLabel || null,
+        isTested: (wins + losses) > 0
+      };
+    });
 
-    runCalculation();
-  }, [strategies]);
+    result.sort((a, b) => {
+      if (a.isTested !== b.isTested) return a.isTested ? -1 : 1;
+      if (b.winRate !== a.winRate) return b.winRate - a.winRate;
+      if (b.roi !== a.roi) return b.roi - a.roi;
+      return b.totalEntries - a.totalEntries;
+    });
+
+    return result;
+  }, [strategies, strategySummaryById]);
 
   const editingStrategy = strategies.find(s => s.id === editingStrategyId) || 
     (strategiesRoulette || []).find(s => s.id === editingStrategyId) || 
@@ -1041,14 +1068,22 @@ export default function App() {
 
   const activeSignals = React.useMemo(() => {
     if (filteredHistory.length < 5) return [];
+    const recentHistory = filteredHistory.length > 300 ? filteredHistory.slice(0, 300) : filteredHistory;
     
+    const strategyById = new Map<string, Strategy>();
+    for (let i = 0; i < strategies.length; i++) {
+      strategyById.set(strategies[i].id, strategies[i]);
+    }
+    const evaluatedById = new Map<string, typeof evaluatedStrategies[number]>();
+    for (let i = 0; i < evaluatedStrategies.length; i++) {
+      evaluatedById.set(evaluatedStrategies[i].strat.id, evaluatedStrategies[i]);
+    }
+
     const signals: any[] = [];
 
     // Inject the most assertive Trend Analysis (Frios / Quentes) as an active signal
-    const isTrendsActive = strategies.some(s => s.id === 'system-baccarat-trends' && s.isActive);
-
-    if (isTrendsActive) {
-      const mostAssertiveTrend = trendAnalysisEngine.getBaccaratTrends(filteredHistory).mostAssertive;
+    if (strategyById.get('system-baccarat-trends')?.isActive) {
+      const mostAssertiveTrend = trendAnalysisEngine.getBaccaratTrends(recentHistory).mostAssertive;
 
       if (mostAssertiveTrend && mostAssertiveTrend.confidence >= minStrategyWinRate) {
         signals.push({
@@ -1063,10 +1098,8 @@ export default function App() {
       }
     }
 
-    const isProbabilityActive = strategies.some(s => s.id === 'system-baccarat-probability' && s.isActive);
-
-    if (isProbabilityActive) {
-      const bestProbability = findMostProbableEntry(filteredHistory, currentGameType);
+    if (strategyById.get('system-baccarat-probability')?.isActive) {
+      const bestProbability = findMostProbableEntry(recentHistory, currentGameType);
       
       // Only signals with >= minStrategyWinRate% assertivity (confidence)
       if (bestProbability && bestProbability.confidence >= minStrategyWinRate) {
@@ -1081,10 +1114,8 @@ export default function App() {
       }
     }
 
-    const isHistoricalActive = strategies.some(s => s.id === 'system-baccarat-historical-base' && s.isActive);
-
-    if (isHistoricalActive) {
-      const instantHistoricalRec = learningService.getRecommendedEntrySync(currentGameType, filteredHistory, minStrategyWinRate);
+    if (strategyById.get('system-baccarat-historical-base')?.isActive) {
+      const instantHistoricalRec = learningService.getRecommendedEntrySync(currentGameType, recentHistory, minStrategyWinRate);
       if (instantHistoricalRec && instantHistoricalRec.confidence >= minStrategyWinRate) {
         signals.push({
           type: (instantHistoricalRec.confidence || instantHistoricalRec.winRate) >= 80 ? 'strong' : 'moderate',
@@ -1100,19 +1131,15 @@ export default function App() {
     }
 
     // Instant Synchronous Strategy Signals Detection (0ms latency)
-    const instantCustomSignals = strategyEngine.findStrategySignalsSync(strategies, filteredHistory, currentGameType, minStrategyWinRate);
-    if (instantCustomSignals.length > 0) {
-      instantCustomSignals.forEach(sig => {
-        const isStratActive = strategies.some(s => s.id === sig.strategyId && s.isActive);
-        if (isStratActive) {
-          signals.push(sig);
-        }
-      });
+    const instantCustomSignals = strategyEngine.findStrategySignalsSync(strategies, recentHistory, currentGameType, minStrategyWinRate);
+    for (let i = 0; i < instantCustomSignals.length; i++) {
+      const sig = instantCustomSignals[i];
+      if (strategyById.get(sig.strategyId)?.isActive) {
+        signals.push(sig);
+      }
     }
 
-    const isDelayActive = strategies.some(s => s.id === 'system-baccarat-delay' && s.isActive);
-
-    if (isDelayActive) {
+    if (strategyById.get('system-baccarat-delay')?.isActive) {
       const last = filteredHistory[0];
       if (last && last.score && last.score >= minStrategyWinRate && signals.length === 0) {
         signals.push({
@@ -1126,59 +1153,29 @@ export default function App() {
       }
     }
     
-    // Helper to calculate units/positions required for a signal's entry
-    const calculateUnitsRequiredForEntry = (entryStr: string | undefined, strategyIdStr: string | undefined): number => {
-      return 1;
-    };
-
-    // Helper to determine the bet category of a signal's recommended entry
-    const getEntryBetCategory = (entryStr: string, nameStr: string): string | null => {
-      return null;
-    };
-
-    // Helper to check if a specific bet category is active among non-general strategy panel items
-    const isBetCategoryActive = (category: string | null): boolean => {
-      return true;
-    };
-
-    // Filter signals to ensure they only contain active strategies, >= minStrategyWinRate% validation threshold, AND active bet categories
-    const filteredSignals = signals.filter(sig => {
-      const strat = strategies.find(s => s.id === sig.strategyId);
-      if (!strat || !strat.isActive) return false;
+    // Filter signals to ensure they only contain active strategies and >= minStrategyWinRate% validation threshold
+    const signalsWithWinRate: any[] = [];
+    for (let i = 0; i < signals.length; i++) {
+      const sig = signals[i];
+      const strat = strategyById.get(sig.strategyId);
+      if (!strat || !strat.isActive) continue;
 
       const entryUpper = String(sig.entry || '').toUpperCase().trim();
       const isTieEntry = entryUpper === 'TIE' || entryUpper === 'EMPATE' || entryUpper === 'T' || entryUpper === 'TIER';
       const effectiveMinWinRate = isTieEntry ? (minStrategyWinRate >= 75 ? 30 : 25) : minStrategyWinRate;
 
-      if ((sig.confidence ?? 0) < (isTieEntry ? 65 : minStrategyWinRate)) return false;
+      if ((sig.confidence ?? 0) < (isTieEntry ? 65 : minStrategyWinRate)) continue;
 
-      const evalStrat = evaluatedStrategies.find(item => item.strat.id === sig.strategyId);
+      const evalStrat = evaluatedById.get(sig.strategyId);
       if (evalStrat && evalStrat.totalEntries >= 2) {
-        if (evalStrat.winRate < effectiveMinWinRate) return false;
-        if (isTieEntry && (evalStrat.roi ?? 0) <= 0) return false;
+        if (evalStrat.winRate < effectiveMinWinRate) continue;
+        if (isTieEntry && (evalStrat.roi ?? 0) <= 0) continue;
       }
 
-      // Check if entry belongs to a category that is not active in the strategy panel
-      const category = getEntryBetCategory(sig.entry, sig.patternName || '');
-      if (category && !isBetCategoryActive(category)) {
-        return false;
-      }
-
-      return true;
-    });
-
-    // Resolve real-time win rate and unitsRequired for each signal based on evaluatedStrategies
-    const signalsWithWinRate = filteredSignals.map(sig => {
-      const evalStrat = evaluatedStrategies.find(item => item.strat.id === sig.strategyId);
       const winRate = evalStrat ? evalStrat.winRate : (sig.confidence || 0);
-      let units = sig.unitsRequired !== undefined ? sig.unitsRequired : calculateUnitsRequiredForEntry(sig.entry, sig.strategyId);
-      
-      // Safety check: force 1 for any simple chance (1:1) or dozen/column (2:1) entry
-      if (sig.entry) {
-        units = 1;
-      }
+      const units = sig.entry ? 1 : (sig.unitsRequired !== undefined ? sig.unitsRequired : 1);
 
-      return {
+      signalsWithWinRate.push({
         ...sig,
         strategyWinRate: winRate,
         strategyWins: evalStrat ? evalStrat.wins : undefined,
@@ -1187,10 +1184,10 @@ export default function App() {
         strategyTotalEntries: evalStrat ? evalStrat.totalEntries : undefined,
         strategyMaxDrawdown: evalStrat ? evalStrat.maxDrawdown : undefined,
         unitsRequired: units
-      };
-    });
+      });
+    }
 
-    // Sort signals descending by their live signal confidence (assertividade no momento) as requested by the user,
+    // Sort signals descending by their live signal confidence (assertividade no momento),
     // falling back to their strategy's overall backtest win rate.
     signalsWithWinRate.sort((a, b) => {
       const assertivenessA = a.confidence || a.winRate || a.strategyWinRate || 0;
@@ -1201,21 +1198,8 @@ export default function App() {
       return (b.strategyWinRate || 0) - (a.strategyWinRate || 0);
     });
 
-    // We do NOT truncate the signals list so the user can see all active confirmations,
-    // but the highest assertiveness (strategyWinRate) signal is always at index 0 and takes priority.
     return signalsWithWinRate;
-  }, [filteredHistory, history, currentGameType, strategies, evaluatedStrategies, minStrategyWinRate]);
-
-  // Fetch historical Recommendation & Strategy Signals
-  React.useEffect(() => {
-    if (filteredHistory.length >= 2) {
-      learningService.getRecommendedEntry(currentGameType, filteredHistory, minStrategyWinRate).then(setHistoricalRecommendation);
-      strategyEngine.findStrategySignals(strategies, filteredHistory, currentGameType, minStrategyWinRate).then(setStrategySignals);
-    } else {
-      setHistoricalRecommendation(null);
-      setStrategySignals([]);
-    }
-  }, [filteredHistory, currentGameType, strategies, minStrategyWinRate]);
+  }, [filteredHistory, currentGameType, strategies, evaluatedStrategies, minStrategyWinRate]);
 
   // Sync back to store for actions that need it
   React.useEffect(() => {
@@ -1294,46 +1278,44 @@ export default function App() {
   }, [filteredHistory, bankroll.management, activeSignals, currentGameType, effectiveBaccaratTarget]);
 
   const derivedStats = React.useMemo(() => {
-    const profit = filteredHistory.reduce((acc, h) => acc + (h.profit || 0), 0);
     const initialBalance = bankroll.initialBalance || 1000;
-    
-    const profitPercentage = (profit / initialBalance) * 100;
-
-    // Drawdown calculation
+    const len = filteredHistory.length;
+    let profit = 0;
+    let scoreSum = 0;
     let maxBalance = initialBalance;
     let currentBalance = initialBalance;
     let maxDD = 0;
-    
-    // We need history in chronological order (oldest first)
-    const chronoHistory = [...filteredHistory].reverse();
-    chronoHistory.forEach(h => {
-      currentBalance += (h.profit || 0);
+    let maxGaleLevelReached = 0;
+    const mgmt = bankroll.management;
+    let progState = mgmt ? getInitialProgressionState(mgmt, 1) : null;
+
+    // Iterate backwards (chronological order: oldest first) without allocating a reversed array copy
+    for (let i = len - 1; i >= 0; i--) {
+      const h = filteredHistory[i];
+      const hProfit = h.profit || 0;
+      profit += hProfit;
+      scoreSum += (h.score || 0);
+
+      currentBalance += hProfit;
       if (currentBalance > maxBalance) maxBalance = currentBalance;
       const dd = maxBalance > 0 ? ((maxBalance - currentBalance) / maxBalance) * 100 : 0;
       if (dd > maxDD) maxDD = dd;
-    });
 
-    // Highest progression level reached chronologically via progressionEngine
-    let maxGaleLevelReached = 0;
-    if (bankroll.management) {
-      let progState = getInitialProgressionState(bankroll.management, 1);
-      let runningBalance = initialBalance;
-      chronoHistory.forEach(h => {
+      if (mgmt && progState) {
         const win = h.isWin;
+        if (win === undefined) continue;
         const resStr = String(h.result).toUpperCase().trim();
         const isTie = resStr === 'TIE' || resStr === 'T' || resStr === 'EMPATE' || resStr === 'E';
-        const isPush = win === undefined || (h.profit === 0 && isTie);
-        if (isPush) return;
+        if (hProfit === 0 && isTie) continue;
 
-        runningBalance += (h.profit || 0);
-        const hPayoutRatio = (h.betSize && h.betSize > 0 && h.profit && h.profit > 0 && win)
-          ? Number((h.profit / h.betSize).toFixed(4))
+        const hPayoutRatio = (h.betSize && h.betSize > 0 && hProfit > 0 && win)
+          ? Number((hProfit / h.betSize).toFixed(4))
           : undefined;
         progState = updateProgressionState(
           progState,
           win === true,
-          h.profit || 0,
-          bankroll.management,
+          hProfit,
+          mgmt,
           1,
           undefined,
           hPayoutRatio
@@ -1341,12 +1323,11 @@ export default function App() {
         if ((progState.currentLevel || 0) > maxGaleLevelReached) {
           maxGaleLevelReached = progState.currentLevel || 0;
         }
-      });
+      }
     }
 
-    const avgScore = filteredHistory.length > 0 
-      ? (filteredHistory.reduce((acc, h) => acc + (h.score || 0), 0) / filteredHistory.length)
-      : 0;
+    const profitPercentage = (profit / initialBalance) * 100;
+    const avgScore = len > 0 ? (scoreSum / len) : 0;
 
     return {
       profit,
@@ -1713,7 +1694,8 @@ export default function App() {
           const customManagement = {
             ...bankroll.management,
             initialBet: backtestInitialBet,
-            multiplier: 2
+            minChip: backtestInitialBet,
+            minBet: Math.min(bankroll.management?.minBet ?? 1, backtestInitialBet)
           };
           const bres = runBacktest(rouletteResults, strat, customManagement, bankroll.stopWin, bankroll.stopLoss);
           return {
@@ -1822,7 +1804,12 @@ export default function App() {
             isActive: true,
             performance: { winRate: 0, totalEntries: 0, wins: 0, losses: 0, roi: 0, maxDrawdown: 0 }
           };
-          const customManagement = { ...bankroll.management, initialBet: backtestInitialBet };
+          const customManagement = {
+            ...bankroll.management,
+            initialBet: backtestInitialBet,
+            minChip: backtestInitialBet,
+            minBet: Math.min(bankroll.management?.minBet ?? 1, backtestInitialBet)
+          };
           const bres = runBacktest(baccaratResults, strat, customManagement, bankroll.stopWin, bankroll.stopLoss);
           return {
             id: cand.id,
@@ -1945,6 +1932,8 @@ export default function App() {
             const customManagement = {
               ...bankroll.management,
               mode: selectedBacktestManagementMode,
+              minChip: backtestInitialBet,
+              minBet: Math.min(bankroll.management?.minBet ?? 1, backtestInitialBet),
               initialBet: s.gameType === GameType.ROULETTE
                 ? (s.id === 'system-roulette-tpa84'
                     ? backtestInitialBet * 22
@@ -1953,8 +1942,7 @@ export default function App() {
                       : s.id === 'system-roulette-angel84'
                         ? backtestInitialBet * 25
                         : backtestInitialBet)
-                : backtestInitialBet,
-              multiplier: 2
+                : backtestInitialBet
             };
             const res = await runBacktestAsync(data, s, customManagement, bankroll.stopWin, bankroll.stopLoss, undefined);
             
@@ -2034,6 +2022,8 @@ export default function App() {
         const customManagement = {
           ...bankroll.management,
           mode: selectedBacktestManagementMode,
+          minChip: backtestInitialBet,
+          minBet: Math.min(bankroll.management?.minBet ?? 1, backtestInitialBet),
           initialBet: s.gameType === GameType.ROULETTE
             ? (s.id === 'system-roulette-tpa84'
                 ? backtestInitialBet * 22
@@ -2042,8 +2032,7 @@ export default function App() {
                   : s.id === 'system-roulette-angel84'
                     ? backtestInitialBet * 25
                     : backtestInitialBet)
-            : backtestInitialBet,
-          multiplier: 2
+            : backtestInitialBet
         };
 
         runBacktestAsync(data, s, customManagement, bankroll.stopWin, bankroll.stopLoss, undefined)
@@ -2107,7 +2096,9 @@ export default function App() {
   const handleResult = (val: any) => {
     // Fetch fresh store state to prevent stale react closures
     const freshStore = useAppStore.getState();
-    const freshHistory = freshStore.historyBaccarat || [];
+    const freshHistory = freshStore.isSimulationMode
+      ? (freshStore.simulationHistoryBaccarat || [])
+      : (freshStore.historyBaccarat || []);
     const freshBankroll = (freshStore.isSimulationMode ? freshStore.simulationBankrollBaccarat : freshStore.bankrollBaccarat) || freshStore.bankroll;
 
     const analysis = { result: val };
@@ -2212,15 +2203,32 @@ export default function App() {
       positionCount
     };
 
-    // 1. Synchronous & Immediate UI State Update (< 2ms response)
+    // 1. Atomic Synchronous UI State Update (single Zustand set for zero double-render & immediate response)
     const isSimActive = useAppStore.getState().isSimulationMode;
-    addResult(result);
-    if (profit !== 0 && !isSimActive) {
-      updateBankroll({ balance: Number((freshBankroll.balance + profit).toFixed(2)) });
+    addResult(
+      result,
+      profit !== 0 && !isSimActive
+        ? { bankrollBalance: Number((freshBankroll.balance + profit).toFixed(2)) }
+        : undefined
+    );
+
+    // 2. Coalesced, non-blocking, chunked background calibration & learning
+    // Cancel any pending debounce or in-flight chunked backtest so rapid clicks stay instantaneous
+    calibrationRunTokenRef.current += 1;
+    const runToken = calibrationRunTokenRef.current;
+    if (liveCalibrationTimeoutRef.current) {
+      clearTimeout(liveCalibrationTimeoutRef.current);
+      liveCalibrationTimeoutRef.current = null;
+    }
+    if (calibrationChunkTimeoutRef.current) {
+      clearTimeout(calibrationChunkTimeoutRef.current);
+      calibrationChunkTimeoutRef.current = null;
     }
 
-    // 2. Non-blocking asynchronous background execution for AI learning, backtesting & calibrations
-    setTimeout(() => {
+    liveCalibrationTimeoutRef.current = setTimeout(() => {
+      liveCalibrationTimeoutRef.current = null;
+      if (calibrationRunTokenRef.current !== runToken) return;
+
       // Check for automatic day transition based on current date
       useAppStore.getState().checkAndTriggerAutoDayTransition(currentGameType);
 
@@ -2230,13 +2238,45 @@ export default function App() {
         learningService.recordPattern(currentGameType, sequence, String(val), !!isWin);
       }
 
-      // Adaptive Accuracy: Update performance of ALL strategies of the current game type in one batch
-      const updatedHistory = [result, ...freshHistory];
+      // Peak recovery alert check (backwards loop without array reverse allocation)
+      const initBal = freshBankroll.initialBalance || 1000;
+      let peakBalance = initBal;
+      let runningBalance = initBal;
+      for (let i = freshHistory.length - 1; i >= 0; i--) {
+        runningBalance += (freshHistory[i].profit || 0);
+        if (runningBalance > peakBalance) {
+          peakBalance = runningBalance;
+        }
+      }
+
+      const currentBalance = freshBankroll.balance;
+      const newBalance = currentBalance + profit;
+      const wasInLoss = currentBalance < peakBalance;
+      const isNowRecovered = wasInLoss && newBalance >= peakBalance;
+
+      if (isNowRecovered) {
+        const formattedCurrency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: freshBankroll.currency || 'BRL' }).format(newBalance);
+        const formattedPeak = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: freshBankroll.currency || 'BRL' }).format(peakBalance);
+
+        const recoveryAlert: BacktestAlert = {
+          id: Math.random().toString(36).substring(2, 11),
+          strategyName: "Recuperação Automática Concluída!",
+          winRate: 100,
+          gameType: currentGameType,
+          timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          type: 'success',
+          message: `Saldo recuperado com sucesso para ${formattedCurrency} (Pico anterior: ${formattedPeak}). Aposta de entrada restaurada para o valor inicial.`
+        };
+        setBacktestAlerts([recoveryAlert]);
+      }
+
       const latestStoreState = useAppStore.getState();
-      const accumulatedCalibrationHistory = !latestStoreState.isSimulationMode && (latestStoreState.backtestHistoryBaccarat?.length || 0) > updatedHistory.length
+      const latestSessionHist = latestStoreState.isSimulationMode
+        ? (latestStoreState.simulationHistoryBaccarat || [])
+        : (latestStoreState.historyBaccarat || []);
+      const accumulatedCalibrationHistory = !latestStoreState.isSimulationMode && (latestStoreState.backtestHistoryBaccarat?.length || 0) > latestSessionHist.length
         ? latestStoreState.backtestHistoryBaccarat
-        : updatedHistory;
-      const strategyBulkUpdates: Array<{ id: string; update: Partial<Strategy> }> = [];
+        : latestSessionHist;
 
       // For maximum UI fluency and zero-lag performance, real-time calibrations are evaluated on the recent 300-spin window
       const liveCalibrationHistory = accumulatedCalibrationHistory.slice(0, 300);
@@ -2260,21 +2300,77 @@ export default function App() {
         : { newStrategies: [], logs: [] };
 
       const adaptiveUpdatedIds = new Set(adaptiveResult.newStrategies.map(s => s.id));
+      const stratsToBacktest = freshStrategiesForGame.filter(
+        s => s.gameType === currentGameType && !adaptiveUpdatedIds.has(s.id) && !(isAdaptiveIAEnabled && s.id.startsWith('adaptive-'))
+      );
 
-      freshStrategiesForGame
-        .filter(s => s.gameType === currentGameType && !adaptiveUpdatedIds.has(s.id) && !(isAdaptiveIAEnabled && s.id.startsWith('adaptive-')))
-        .forEach(strat => {
-          const customManagement = {
-            ...freshBankroll.management,
-            mode: selectedBacktestManagementMode,
-            initialBet: backtestInitialBet,
-            multiplier: 2
-          };
+      const customManagement = {
+        ...freshBankroll.management,
+        mode: selectedBacktestManagementMode,
+        initialBet: backtestInitialBet,
+        minChip: backtestInitialBet,
+        minBet: Math.min(freshBankroll.management?.minBet ?? 1, backtestInitialBet)
+      };
+
+      const strategyBulkUpdates: Array<{ id: string; update: Partial<Strategy> }> = [];
+      let chunkIdx = 0;
+      const CHUNK_SIZE = 6;
+
+      const finalizeCalibration = () => {
+        if (calibrationRunTokenRef.current !== runToken) return;
+
+        if (isAdaptiveIAEnabled) {
+          const deletedIds = useAppStore.getState().deletedSystemStrategyIds || [];
+          const existingSet = new Set(freshStrategiesForGame.map(s => s.id));
+          adaptiveResult.newStrategies.forEach(newStrat => {
+            if (deletedIds.includes(newStrat.id)) return;
+            if (existingSet.has(newStrat.id)) {
+              strategyBulkUpdates.push({
+                id: newStrat.id,
+                update: {
+                  name: newStrat.name,
+                  rules: newStrat.rules,
+                  performance: newStrat.performance
+                }
+              });
+            } else {
+              addStrategy(newStrat);
+            }
+          });
+
+          if (strategyBulkUpdates.length > 0) {
+            useAppStore.getState().bulkUpdateStrategies(strategyBulkUpdates);
+          }
+
+          if (adaptiveResult.logs.length > 0) {
+            setAdaptiveLogs(prev => [...adaptiveResult.logs, ...prev].slice(0, 50));
+            const latestLog = adaptiveResult.logs[adaptiveResult.logs.length - 1];
+            const iaAlert: BacktestAlert = {
+              id: latestLog.id,
+              strategyName: latestLog.strategyName,
+              winRate: Math.round(latestLog.newWinRate),
+              gameType: currentGameType,
+              timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+              type: 'success',
+              message: latestLog.description
+            };
+            setBacktestAlerts([iaAlert]);
+          }
+        } else if (strategyBulkUpdates.length > 0) {
+          useAppStore.getState().bulkUpdateStrategies(strategyBulkUpdates);
+        }
+      };
+
+      const processChunk = () => {
+        if (calibrationRunTokenRef.current !== runToken) return;
+        const end = Math.min(chunkIdx + CHUNK_SIZE, stratsToBacktest.length);
+        for (; chunkIdx < end; chunkIdx++) {
+          const strat = stratsToBacktest[chunkIdx];
           const perf = runBacktest(liveCalibrationHistory, strat, customManagement, freshBankroll.stopWin, freshBankroll.stopLoss);
           const nextTotalEntries = perf.wins + perf.losses;
           const prevTotalEntries = strat.performance?.totalEntries || 0;
           if (nextTotalEntries === 0 && prevTotalEntries > 0 && liveCalibrationHistory.length < 10) {
-            return;
+            continue;
           }
           strategyBulkUpdates.push({
             id: strat.id,
@@ -2290,94 +2386,30 @@ export default function App() {
               }
             }
           });
-        });
-
-      // --- MOTOR REVOLUCIONÁRIO DE IA ADAPTATIVA INTEGRADO ---
-      if (isAdaptiveIAEnabled) {
-        const deletedIds = useAppStore.getState().deletedSystemStrategyIds || [];
-        adaptiveResult.newStrategies.forEach(newStrat => {
-          if (deletedIds.includes(newStrat.id)) return; // Don't re-add deleted strategies
-          const alreadyExists = freshStrategiesForGame.some(s => s.id === newStrat.id);
-          if (alreadyExists) {
-            strategyBulkUpdates.push({
-              id: newStrat.id,
-              update: {
-                name: newStrat.name,
-                rules: newStrat.rules,
-                performance: newStrat.performance
-              }
-            });
-          } else {
-            addStrategy(newStrat);
-          }
-        });
-
-        const combinedLogs = [...adaptiveResult.logs];
-
-        // Apply all bulk updates in a single store transaction
-        if (strategyBulkUpdates.length > 0) {
-          useAppStore.getState().bulkUpdateStrategies(strategyBulkUpdates);
         }
 
-        // Salva os logs de calibração/melhoria para auditoria do usuário
-        if (combinedLogs.length > 0) {
-          setAdaptiveLogs(prev => [...combinedLogs, ...prev].slice(0, 50));
-          
-          const latestLog = combinedLogs[combinedLogs.length - 1];
-          const iaAlert: BacktestAlert = {
-            id: latestLog.id,
-            strategyName: latestLog.strategyName,
-            winRate: Math.round(latestLog.newWinRate),
-            gameType: currentGameType,
-            timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-            type: 'success',
-            message: latestLog.description
-          };
-          setBacktestAlerts([iaAlert]);
+        if (chunkIdx < stratsToBacktest.length) {
+          calibrationChunkTimeoutRef.current = setTimeout(processChunk, 0);
+        } else {
+          calibrationChunkTimeoutRef.current = null;
+          finalizeCalibration();
         }
-      } else if (strategyBulkUpdates.length > 0) {
-        useAppStore.getState().bulkUpdateStrategies(strategyBulkUpdates);
+      };
+
+      // Yield a macrotask after adaptive analysis so UI stays <16ms responsive
+      if (stratsToBacktest.length > 0) {
+        calibrationChunkTimeoutRef.current = setTimeout(processChunk, 0);
+      } else {
+        finalizeCalibration();
       }
-
-      // --- LÓGICA DE RECUPERAÇÃO AUTOMÁTICA DE ESTRATÉGIA ---
-      let peakBalance = freshBankroll.initialBalance || 1000;
-      let runningBalance = freshBankroll.initialBalance || 1000;
-      const chronoHistoryBefore = [...filteredHistory].reverse();
-      chronoHistoryBefore.forEach(h => {
-        runningBalance += (h.profit || 0);
-        if (runningBalance > peakBalance) {
-          peakBalance = runningBalance;
-        }
-      });
-
-      const currentBalance = freshBankroll.balance;
-      const newBalance = currentBalance + profit;
-      const wasInLoss = currentBalance < peakBalance;
-      const isNowRecovered = wasInLoss && newBalance >= peakBalance;
-
-      if (isNowRecovered) {
-        const formattedCurrency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: freshBankroll.currency || 'BRL' }).format(newBalance);
-        const formattedPeak = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: freshBankroll.currency || 'BRL' }).format(peakBalance);
-        
-        const recoveryAlert: BacktestAlert = {
-          id: Math.random().toString(36).substring(2, 11),
-          strategyName: "Recuperação Automática Concluída!",
-          winRate: 100,
-          gameType: currentGameType,
-          timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-          type: 'success',
-          message: `Saldo recuperado com sucesso para ${formattedCurrency} (Pico anterior: ${formattedPeak}). Aposta de entrada restaurada para o valor inicial.`
-        };
-        setBacktestAlerts([recoveryAlert]);
-      }
-    }, 400);
+    }, 280);
 
     // Check if maxDailyRounds is reached after adding the result
     const latestStoreState = useAppStore.getState();
     const currentBankroll = currentGameType === GameType.ROULETTE ? (latestStoreState.bankrollRoulette || latestStoreState.bankroll) : (latestStoreState.bankrollBaccarat || latestStoreState.bankroll);
     const currentHistoryList = currentGameType === GameType.ROULETTE ? (latestStoreState.historyRoulette || []) : (latestStoreState.historyBaccarat || []);
 
-    if (currentBankroll.maxDailyRounds && currentBankroll.maxDailyRounds > 0 && currentHistoryList.length >= currentBankroll.maxDailyRounds) {
+    if (!latestStoreState.isSimulationMode && currentBankroll.maxDailyRounds && currentBankroll.maxDailyRounds > 0 && currentHistoryList.length >= currentBankroll.maxDailyRounds) {
       setTimeout(async () => {
         const limitAlert: BacktestAlert = {
           id: Math.random().toString(36).substring(2, 11),
@@ -2396,16 +2428,24 @@ export default function App() {
   };
 
   const chartData = React.useMemo(() => {
+    const len = filteredHistory.length;
+    if (len === 0) return [];
+    const tailLen = Math.min(10, len);
     let current = bankroll.initialBalance;
-    const historyInOrder = [...filteredHistory].reverse();
-    return historyInOrder.map((h, i) => {
+    for (let i = len - 1; i >= tailLen; i--) {
+      current += (filteredHistory[i].profit || 0);
+    }
+    const out: Array<{ name: number; score: number | undefined; balance: number }> = [];
+    for (let i = tailLen - 1; i >= 0; i--) {
+      const h = filteredHistory[i];
       current += (h.profit || 0);
-      return {
-        name: i + 1,
+      out.push({
+        name: len - i,
         score: h.score,
         balance: current
-      };
-    }).slice(-10);
+      });
+    }
+    return out;
   }, [filteredHistory, bankroll.initialBalance]);
 
   const [isCompactMode, setIsCompactMode] = React.useState<boolean>(() => {
@@ -3616,11 +3656,18 @@ export default function App() {
                                    </div>
                                 </div>
                                 <h4 className="text-xs font-bold text-white leading-snug break-words">{item.strat.name}</h4>
-                                <div className="flex items-center justify-between gap-2 text-[9px] text-white/45 uppercase font-mono tabular-nums pt-1 border-t border-white/5">
-                                  <span>{item.totalEntries} amostras ({item.wins}W - {item.losses}L)</span>
-                                  <span className={(Math.abs(item.roi) < 0.05 ? 0 : item.roi) >= 0 ? 'text-green-400 font-bold' : 'text-red-400 font-bold'}>
-                                    ROI: {(Math.abs(item.roi) < 0.05 ? 0 : item.roi) >= 0 ? '+' : ''}{(Math.abs(item.roi) < 0.05 ? 0 : item.roi).toFixed(1)}%
-                                  </span>
+                                <div className="space-y-1 pt-1 border-t border-white/5 text-[9px] text-white/45 font-mono tabular-nums">
+                                  <div className="flex items-center justify-between gap-2 uppercase">
+                                    <span>{item.totalEntries} amostras ({item.wins}W - {item.losses}L)</span>
+                                    <span className={(Math.abs(item.roi) < 0.05 ? 0 : item.roi) >= 0 ? 'text-green-400 font-bold' : 'text-red-400 font-bold'}>
+                                      ROI: {(Math.abs(item.roi) < 0.05 ? 0 : item.roi) >= 0 ? '+' : ''}{(Math.abs(item.roi) < 0.05 ? 0 : item.roi).toFixed(1)}%
+                                    </span>
+                                  </div>
+                                  {item.bestManagementLabel && (
+                                    <div className="text-white/60 truncate">
+                                      Melhor Gestão: <strong className="text-[#c6a34f]">{item.bestManagementLabel}</strong>
+                                    </div>
+                                  )}
                                 </div>
                              </div>
                           ))}
@@ -3734,9 +3781,16 @@ export default function App() {
 
                              {/* Right stats & actions */}
                              <div className="flex items-center gap-4 shrink-0">
-                               <div className="text-right font-mono">
+                               <div className="text-right font-mono tabular-nums">
                                  <div className="text-xs font-black text-[#c6a34f]">{item.winRate.toFixed(1)}%</div>
-                                 <div className="text-[8px] text-white/40 uppercase">{item.totalEntries} entradas ({item.wins}W - {item.losses}L) | ROI: {(Math.abs(item.roi) < 0.05 ? 0 : item.roi).toFixed(1)}%</div>
+                                 <div className="text-[9px] text-white/50">
+                                   {item.totalEntries} sinais ({item.wins}W/{item.losses}L) · ROI: {(Math.abs(item.roi) < 0.05 ? 0 : item.roi) >= 0 ? '+' : ''}{(Math.abs(item.roi) < 0.05 ? 0 : item.roi).toFixed(1)}%
+                                 </div>
+                                 {item.bestManagementLabel && (
+                                   <div className="text-[9px] text-white/65">
+                                     Melhor Gestão: <strong className="text-[#c6a34f]">{item.bestManagementLabel}</strong>
+                                   </div>
+                                 )}
                                </div>
 
                                <div className="flex items-center gap-1.5">
@@ -3991,11 +4045,24 @@ export default function App() {
                                           {isElite ? '★ Alta Assertividade' : 'Win Rate Histórico'}
                                        </div>
                                      </div>
-                                     <div className={`text-xl font-black font-mono leading-none ${isElite ? 'text-[#c6a34f]' : 'text-white'}`}>
+                                     <div className={`text-xl font-black font-mono tabular-nums leading-none ${isElite ? 'text-[#c6a34f]' : 'text-white'}`}>
                                        {item.winRate.toFixed(1)}%
                                      </div>
-                                     <div className="text-[8px] text-white/40 uppercase font-mono">
-                                       Total: {item.totalEntries} amostras ({item.wins}W - {item.losses}L) | ROI: <span className={(Math.abs(item.roi) < 0.05 ? 0 : item.roi) >= 0 ? 'text-green-400 font-bold' : 'text-red-400 font-bold'}>{(Math.abs(item.roi) < 0.05 ? 0 : item.roi).toFixed(1)}%</span>
+                                     <div className="text-[10px] text-white/50 font-mono tabular-nums">
+                                       {item.totalEntries} amostras ({item.wins}W - {item.losses}L)
+                                       <span aria-hidden="true" className="mx-1.5 text-white/25">·</span>
+                                       ROI:{' '}
+                                       <span className={(Math.abs(item.roi) < 0.05 ? 0 : item.roi) >= 0 ? 'text-green-400 font-bold' : 'text-red-400 font-bold'}>
+                                         {(Math.abs(item.roi) < 0.05 ? 0 : item.roi) >= 0 ? '+' : ''}{(Math.abs(item.roi) < 0.05 ? 0 : item.roi).toFixed(1)}%
+                                       </span>
+                                       {item.bestManagementLabel && (
+                                         <>
+                                           <span aria-hidden="true" className="mx-1.5 text-white/25">·</span>
+                                           <span>
+                                             Melhor Gestão: <strong className="text-[#c6a34f]">{item.bestManagementLabel}</strong>
+                                           </span>
+                                         </>
+                                       )}
                                      </div>
                                   </div>
                                   
@@ -4322,14 +4389,27 @@ export default function App() {
                             onChange={(val) => updateBankroll({ stopWin: val })}
                           />
                         </div>
-                        <div className="p-4 rounded-2xl bg-black/40 border border-white/5">
-                           <label className="text-[10px] uppercase text-red-500/40 font-bold mb-2 block">Stop Loss</label>
-                           <DecimalCommaInput 
-                             className="w-full bg-transparent border-none p-0 font-mono text-2xl text-red-500 outline-none" 
-                             value={bankroll?.stopLoss ?? 100}
-                             onChange={(val) => updateBankroll({ stopLoss: val })}
-                           />
-                        </div>
+                        {(() => {
+                           const lvlSummary = getManagementLevelSummary(bankroll.management, bankroll?.initialBalance ?? 1000, 1);
+                           const fmtLevelBet = Number.isFinite(lvlSummary.levelBet)
+                             ? `R$ ${lvlSummary.levelBet.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                             : 'Ilimitado';
+                           return (
+                             <div className="p-4 rounded-2xl bg-black/40 border border-white/5">
+                               <label className="text-[10px] uppercase text-red-500/40 font-bold mb-2 block">
+                                 {bankroll?.isCustomStopLoss ? 'Stop Loss (Manual)' : lvlSummary.stopLossLabel}
+                               </label>
+                               <DecimalCommaInput 
+                                 className="w-full bg-transparent border-none p-0 font-mono text-2xl text-red-500 outline-none" 
+                                 value={bankroll?.stopLoss ?? 100}
+                                 onChange={(val) => updateBankroll({ stopLoss: val })}
+                               />
+                               <span className="text-[10px] font-mono text-white/45 block mt-1">
+                                 Aposta {lvlSummary.levelLabel}: {fmtLevelBet}
+                               </span>
+                             </div>
+                           );
+                         })()}
                         <div className="p-4 rounded-2xl bg-black/40 border border-white/5 flex flex-col justify-between">
                            <label className="text-[10px] uppercase text-amber-500/40 font-bold mb-2 block">Rodadas Diárias</label>
                            <select

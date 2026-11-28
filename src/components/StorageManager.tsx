@@ -16,7 +16,7 @@ export const StorageManager: React.FC = () => {
 
   const calculateStorageSize = () => {
     try {
-      const data = localStorage.getItem('casino-ai-storage') || '';
+      const data = localStorage.getItem('casino-ai-baccarat-storage') || '';
       // UTF-16 character is 2 bytes
       const bytes = data.length * 2;
       const mb = bytes / (1024 * 1024);
@@ -36,7 +36,7 @@ export const StorageManager: React.FC = () => {
   const handleExport = () => {
     try {
       setErrorMsg(null);
-      const data = localStorage.getItem('casino-ai-storage');
+      const data = localStorage.getItem('casino-ai-baccarat-storage');
       if (!data) {
         setErrorMsg('Nenhum dado encontrado para exportação.');
         return;
@@ -82,7 +82,7 @@ export const StorageManager: React.FC = () => {
           return;
         }
 
-        safeStorage.setItem('casino-ai-storage', JSON.stringify(parsed));
+        safeStorage.setItem('casino-ai-baccarat-storage', JSON.stringify(parsed));
         setIsImported(true);
         setTimeout(() => {
           window.location.reload();
@@ -266,6 +266,7 @@ export const StorageManager: React.FC = () => {
                   onClick={async () => {
                     try {
                       await masterReset();
+                      localStorage.removeItem('casino-ai-baccarat-storage');
                       localStorage.removeItem('casino-ai-storage');
                       localStorage.removeItem('casino_patterns');
                       localStorage.removeItem('adaptiveLogs');

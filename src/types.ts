@@ -70,7 +70,6 @@ export interface ManagementConfig {
   profile: RiskProfile;
   initialBet: number;
   levels: number;
-  multiplier: number;
   targetProfit?: number;
   stopLoss?: number;
   gameTarget?: GameType;

@@ -1,7 +1,13 @@
 import { GameResult, Strategy, GameType, ManagementConfig, ManagementMode, RiskProfile } from '../types';
 import { checkWin, findMostProbableEntry } from './statsEngine';
 import { checkBaccaratPattern, evaluateBaccaratSequencePattern, normalizeBaccaratOutcome, strategyEngine, getCoveredNumbersForStrategy, evaluateCustomTriggers, calculateCoverage, calculateStrategyRepetition, calculatePerformance, calculateStrategyDelay } from './strategyEngine';
-import { evaluateMinedPatternTrigger } from './baccaratPatternMiningEngine';
+import {
+  evaluateMinedPatternTrigger,
+  evaluateMinedPatternWithRoads,
+  minedPatternNeedsRoads,
+  buildBaccaratRoadSnapshot,
+  BaccaratRoadSnapshot
+} from './baccaratPatternMiningEngine';
 import { trendAnalysisEngine } from './trendAnalysisEngine';
 import { calculateProportionalCoverage, getInitialProgressionState, updateProgressionState, calculateCumulativeGaleLoss, calculatePayoutRatioForEntry, getPositionCountForSignal, calculateRacetrackPayoutMultiplier, clampManagementLevels } from './progressionEngine';
 import { getEnrichedRules } from '../lib/rulesEnricher';
@@ -989,10 +995,15 @@ export interface StrategyBaseSummary {
   isCustom: boolean;
   isAdaptive: boolean;
   winRate: number;
+  roi: number;
   totalEntries: number;
   wins: number;
   losses: number;
   targetLabel: string;
+  bestManagementMode?: ManagementMode;
+  bestManagementLabel?: string;
+  bestManagementWinRate10?: number;
+  bestManagementAvgProfit?: number;
 }
 
 export interface ManagementComparisonOptions {
@@ -1134,7 +1145,8 @@ function evaluateCompiledBaccaratAt(
   pDelay: number,
   bDelay: number,
   recentP: number,
-  recentB: number
+  recentB: number,
+  evalMined?: (minedId: string, stepIdx: number) => 'P' | 'B' | 'T' | null
 ): 'P' | 'B' | 'T' | null {
   if (compiled.id === 'system-baccarat-historical-base') {
     for (let k = 4; k >= 2; k--) {
@@ -1172,6 +1184,9 @@ function evaluateCompiledBaccaratAt(
   }
 
   if (compiled.minedId) {
+    if (evalMined) {
+      return evalMined(compiled.minedId, i);
+    }
     const trigger = evaluateMinedPatternTrigger(compiled.minedId, tailSubHistory);
     return trigger ? normalizeTargetChar(trigger) : null;
   }
@@ -1206,6 +1221,7 @@ function buildComparisonSignalStream(
 ): {
   stream: AISignalOutcome[];
   strategySummaries: StrategyBaseSummary[];
+  strategyStreams: Record<string, AISignalOutcome[]>;
   sourceLabel: string;
 } {
   const filtered = history.filter(h => h.gameType === gameType);
@@ -1213,6 +1229,7 @@ function buildComparisonSignalStream(
     return {
       stream: [],
       strategySummaries: [],
+      strategyStreams: {},
       sourceLabel: 'Aguardando Mín. 6 Rodadas'
     };
   }
@@ -1240,8 +1257,10 @@ function buildComparisonSignalStream(
       : null;
 
     const stratCounters: Record<string, { wins: number; losses: number }> = {};
+    const stratStreams: Record<string, AISignalOutcome[]> = {};
     for (const cs of activeBaccaratStrategies) {
       stratCounters[cs.id] = { wins: 0, losses: 0 };
+      stratStreams[cs.id] = [];
     }
 
     let pDelay = 0;
@@ -1249,9 +1268,35 @@ function buildComparisonSignalStream(
     let recentP = 0;
     let recentB = 0;
 
+    // Cache chronological tail & Baccarat Road snapshot once per step across all mined strategies
+    const stepMinedCtx = {
+      stepIdx: -1,
+      chronoTail: [] as GameResult[],
+      roadSnap: undefined as BaccaratRoadSnapshot | undefined
+    };
+    const evalMinedAtStep = (minedId: string, stepIdx: number): 'P' | 'B' | 'T' | null => {
+      if (stepMinedCtx.stepIdx !== stepIdx) {
+        stepMinedCtx.stepIdx = stepIdx;
+        stepMinedCtx.chronoTail = chrono.slice(Math.max(0, stepIdx - 60), stepIdx);
+        stepMinedCtx.roadSnap = undefined;
+      }
+      if (minedPatternNeedsRoads(minedId) && !stepMinedCtx.roadSnap) {
+        const roadTail = stepMinedCtx.chronoTail.length > 36
+          ? stepMinedCtx.chronoTail.slice(-36)
+          : stepMinedCtx.chronoTail;
+        stepMinedCtx.roadSnap = buildBaccaratRoadSnapshot(roadTail);
+      }
+      const trig = evaluateMinedPatternWithRoads(minedId, stepMinedCtx.chronoTail, stepMinedCtx.roadSnap);
+      return trig ? normalizeTargetChar(trig) : null;
+    };
+
+    const needsTailSubHistory = activeBaccaratStrategies.some(cs => Boolean(cs.baccaratPattern && !cs.minedId && !cs.seq));
+
     for (let i = 0; i < outcomes.length; i++) {
       const actual = outcomes[i];
-      const tailSubHistory = i >= 1 ? chrono.slice(Math.max(0, i - 12), i).reverse() : [];
+      const tailSubHistory = (needsTailSubHistory && i >= 1)
+        ? chrono.slice(Math.max(0, i - 12), i).reverse()
+        : [];
 
       // Update per-strategy base statistics online (zero lookahead)
       if (i >= 2 && activeBaccaratStrategies.length > 0) {
@@ -1266,15 +1311,34 @@ function buildComparisonSignalStream(
             pDelay,
             bDelay,
             recentP,
-            recentB
+            recentB,
+            evalMinedAtStep
           );
           if (pred) {
             if (pred === 'T') {
-              if (actual === 'T') stratCounters[cs.id].wins++;
+              const isWin = actual === 'T';
+              if (isWin) stratCounters[cs.id].wins++;
               else stratCounters[cs.id].losses++;
-            } else if (actual !== 'T') {
-              if (actual === pred) stratCounters[cs.id].wins++;
+              stratStreams[cs.id].push({
+                isWin,
+                isPush: false,
+                payoutRatio: 8
+              });
+            } else if (actual === 'T') {
+              stratStreams[cs.id].push({
+                isWin: false,
+                isPush: true,
+                payoutRatio: pred === 'B' ? 0.95 : 1
+              });
+            } else {
+              const isWin = actual === pred;
+              if (isWin) stratCounters[cs.id].wins++;
               else stratCounters[cs.id].losses++;
+              stratStreams[cs.id].push({
+                isWin,
+                isPush: false,
+                payoutRatio: pred === 'B' ? 0.95 : 1
+              });
             }
           }
         }
@@ -1294,7 +1358,8 @@ function buildComparisonSignalStream(
             pDelay,
             bDelay,
             recentP,
-            recentB
+            recentB,
+            evalMinedAtStep
           );
         } else if (sourceMode === 'CREATED_STRATEGIES') {
           const pool = createdOnly.length > 0 ? createdOnly : activeBaccaratStrategies;
@@ -1309,7 +1374,8 @@ function buildComparisonSignalStream(
               pDelay,
               bDelay,
               recentP,
-              recentB
+              recentB,
+              evalMinedAtStep
             );
             if (pred) {
               chosenTarget = pred;
@@ -1330,7 +1396,8 @@ function buildComparisonSignalStream(
                 pDelay,
                 bDelay,
                 recentP,
-                recentB
+                recentB,
+                evalMinedAtStep
               );
               if (pred) {
                 chosenTarget = pred;
@@ -1435,14 +1502,25 @@ function buildComparisonSignalStream(
     const strategySummaries: StrategyBaseSummary[] = activeBaccaratStrategies
       .map(cs => {
         const c = stratCounters[cs.id] || { wins: 0, losses: 0 };
+        const sStream = stratStreams[cs.id] || [];
         const total = c.wins + c.losses;
         const wr = total > 0 ? Number(((c.wins / total) * 100).toFixed(1)) : 0;
+        let netUnits = 0;
+        let decisiveCount = 0;
+        for (const sig of sStream) {
+          if (sig.isPush) continue;
+          decisiveCount++;
+          netUnits += sig.isWin ? sig.payoutRatio : -1;
+        }
+        const roi = decisiveCount > 0 ? Number(((netUnits / decisiveCount) * 100).toFixed(1)) : 0;
+
         return {
           id: cs.id,
           name: cs.name,
           isCustom: cs.isCustom,
           isAdaptive: cs.isAdaptive,
           winRate: wr,
+          roi,
           totalEntries: total,
           wins: c.wins,
           losses: c.losses,
@@ -1452,7 +1530,8 @@ function buildComparisonSignalStream(
       .filter(s => s.totalEntries > 0)
       .sort((a, b) => {
         if (a.isCustom !== b.isCustom) return a.isCustom ? -1 : 1;
-        return b.winRate - a.winRate;
+        if (b.winRate !== a.winRate) return b.winRate - a.winRate;
+        return b.roi - a.roi;
       });
 
     const sourceLabel = selectedSpecific
@@ -1465,7 +1544,7 @@ function buildComparisonSignalStream(
               ? `Estratégias Criadas (${createdOnly.length}) + IA Adaptativa`
               : 'IA Adaptativa (2–6 Rodadas)');
 
-    return { stream, strategySummaries, sourceLabel };
+    return { stream, strategySummaries, strategyStreams: stratStreams, sourceLabel };
   }
 
   // Roulette fallback (if ever called with ROULETTE)
@@ -1484,70 +1563,36 @@ function buildComparisonSignalStream(
   return {
     stream,
     strategySummaries: [],
+    strategyStreams: {},
     sourceLabel: 'IA Adaptativa'
   };
 }
 
-export function runManagementModesComparison(
-  history: GameResult[],
+const POSITIVE_CYCLE_MODES = new Set<ManagementMode>([
+  ManagementMode.SOROS,
+  ManagementMode.REVERSE_MARTINGALE,
+  ManagementMode.SYSTEM_1326
+]);
+
+function simulateModesForStream(
+  stream: AISignalOutcome[],
   gameType: GameType,
-  bankrollAmount: number,
-  options?: ManagementComparisonOptions
-): ManagementComparisonSummary {
-  const safeBankroll = Math.max(10, Number(bankrollAmount) || 1000);
-  const initialBet = Math.max(0.01, Number((safeBankroll * 0.01).toFixed(2)));
-  const target10Amount = Number((safeBankroll * 1.10).toFixed(2));
-  const stopLoss50Amount = Number((safeBankroll * 0.50).toFixed(2));
-
-  const sourceMode = options?.sourceMode || 'COMBINED';
-  const { stream, strategySummaries, sourceLabel } = buildComparisonSignalStream(
-    history,
-    gameType,
-    options?.strategies || [],
-    sourceMode
-  );
-  const decisiveSignals = stream.filter(s => !s.isPush);
-  const aiBaseWinRate = decisiveSignals.length > 0
-    ? Number(((decisiveSignals.filter(s => s.isWin).length / decisiveSignals.length) * 100).toFixed(1))
-    : 0;
-
-  if (stream.length < 3) {
-    return {
-      bankrollAmount: safeBankroll,
-      initialBet,
-      target10Amount,
-      stopLoss50Amount,
-      signalsAnalyzed: stream.length,
-      aiBaseWinRate,
-      sessionsSimulated: 0,
-      historyCount: history.length,
-      sourceMode,
-      sourceLabel,
-      bestOverallMode: null,
-      bestFor10Mode: null,
-      bestLowRiskMode: null,
-      strategySummaries,
-      modes: []
-    };
-  }
-
+  safeBankroll: number,
+  initialBet: number,
+  target10Amount: number,
+  stopLoss50Amount: number,
+  numSessions: number,
+  maxStepsPerSession: number
+): ManagementModeSimResult[] {
   const allModes = Object.values(ManagementMode);
-  const POSITIVE_CYCLE_MODES = new Set<ManagementMode>([
-    ManagementMode.SOROS,
-    ManagementMode.REVERSE_MARTINGALE,
-    ManagementMode.SYSTEM_1326
-  ]);
-
-  const numSessions = Math.min(40, Math.max(10, stream.length));
-  const maxStepsPerSession = Math.min(400, Math.max(180, stream.length * 2));
-
   const modeResults: ManagementModeSimResult[] = allModes.map(mode => {
     const config: ManagementConfig & { initialBalance?: number } = {
       mode,
       profile: RiskProfile.MODERATE,
       initialBet,
+      minChip: initialBet,
+      minBet: Math.min(1, initialBet),
       levels: POSITIVE_CYCLE_MODES.has(mode) ? 3 : 100,
-      multiplier: 2,
       gameTarget: gameType,
       keepAtMaxGale: true,
       initialBalance: safeBankroll
@@ -1649,6 +1694,99 @@ export function runManagementModesComparison(
     return b.avgProfit - a.avgProfit;
   });
 
+  return modeResults;
+}
+
+export function runManagementModesComparison(
+  history: GameResult[],
+  gameType: GameType,
+  bankrollAmount: number,
+  options?: ManagementComparisonOptions
+): ManagementComparisonSummary {
+  const safeBankroll = Math.max(10, Number(bankrollAmount) || 1000);
+  const initialBet = Math.max(0.01, Number((safeBankroll * 0.01).toFixed(2)));
+  const target10Amount = Number((safeBankroll * 1.10).toFixed(2));
+  const stopLoss50Amount = Number((safeBankroll * 0.50).toFixed(2));
+
+  const sourceMode = options?.sourceMode || 'COMBINED';
+  const { stream, strategySummaries, strategyStreams, sourceLabel } = buildComparisonSignalStream(
+    history,
+    gameType,
+    options?.strategies || [],
+    sourceMode
+  );
+
+  // Rank the best management mode for each active strategy with >= 3 decisive entries
+  const enrichedStrategySummaries: StrategyBaseSummary[] = strategySummaries.map(summary => {
+    const rawStratStream = strategyStreams[summary.id] || [];
+    const decisiveStratStream = rawStratStream.filter(s => !s.isPush);
+    if (decisiveStratStream.length < 3) {
+      return summary;
+    }
+
+    const sNumSessions = Math.min(14, Math.max(6, decisiveStratStream.length));
+    const sMaxSteps = Math.min(140, Math.max(60, decisiveStratStream.length * 2));
+    const stratModes = simulateModesForStream(
+      decisiveStratStream,
+      gameType,
+      safeBankroll,
+      initialBet,
+      target10Amount,
+      stopLoss50Amount,
+      sNumSessions,
+      sMaxSteps
+    );
+    const topMode = stratModes[0];
+    if (!topMode) return summary;
+
+    return {
+      ...summary,
+      bestManagementMode: topMode.mode,
+      bestManagementLabel: topMode.label,
+      bestManagementWinRate10: topMode.winRate10,
+      bestManagementAvgProfit: topMode.avgProfit
+    };
+  });
+
+  const decisiveSignals = stream.filter(s => !s.isPush);
+  const aiBaseWinRate = decisiveSignals.length > 0
+    ? Number(((decisiveSignals.filter(s => s.isWin).length / decisiveSignals.length) * 100).toFixed(1))
+    : 0;
+
+  if (stream.length < 3 || decisiveSignals.length < 3) {
+    return {
+      bankrollAmount: safeBankroll,
+      initialBet,
+      target10Amount,
+      stopLoss50Amount,
+      signalsAnalyzed: stream.length,
+      aiBaseWinRate,
+      sessionsSimulated: 0,
+      historyCount: history.length,
+      sourceMode,
+      sourceLabel,
+      bestOverallMode: null,
+      bestFor10Mode: null,
+      bestLowRiskMode: null,
+      strategySummaries: enrichedStrategySummaries,
+      modes: []
+    };
+  }
+
+  const numSessions = Math.min(40, Math.max(10, decisiveSignals.length));
+  const maxStepsPerSession = Math.min(400, Math.max(180, decisiveSignals.length * 2));
+
+  const modeResults = simulateModesForStream(
+    decisiveSignals,
+    gameType,
+    safeBankroll,
+    initialBet,
+    target10Amount,
+    stopLoss50Amount,
+    numSessions,
+    maxStepsPerSession
+  );
+
   const bestFor10Mode = [...modeResults].sort((a, b) => {
     if (b.winRate10 !== a.winRate10) return b.winRate10 - a.winRate10;
     if (a.stopLossRate !== b.stopLossRate) return a.stopLossRate - b.stopLossRate;
@@ -1675,7 +1813,7 @@ export function runManagementModesComparison(
     bestOverallMode: modeResults[0] || null,
     bestFor10Mode,
     bestLowRiskMode,
-    strategySummaries,
+    strategySummaries: enrichedStrategySummaries,
     modes: modeResults
   };
 }

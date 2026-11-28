@@ -45,7 +45,9 @@ export const OverlayWidget: React.FC<OverlayWidgetProps> = ({
   const { tEntry } = useTranslation();
   const { 
     historyRoulette, 
-    historyBaccarat, 
+    historyBaccarat,
+    simulationHistoryBaccarat,
+    isSimulationMode,
     bankroll, 
     removeLastResult, 
     resetHistory 
@@ -85,8 +87,9 @@ export const OverlayWidget: React.FC<OverlayWidgetProps> = ({
 
   // Active signals filtering based on Hud selected game
   const hudFilteredHistory = useMemo(() => {
+    if (isSimulationMode) return simulationHistoryBaccarat || [];
     return selectedGameInHud === GameType.ROULETTE ? (historyRoulette || []) : (historyBaccarat || []);
-  }, [selectedGameInHud, historyRoulette, historyBaccarat]);
+  }, [selectedGameInHud, isSimulationMode, historyRoulette, historyBaccarat, simulationHistoryBaccarat]);
 
   const hudSignals = useMemo(() => {
     if (selectedGameInHud === currentGameType) {

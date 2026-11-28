@@ -45,8 +45,11 @@ interface CandidatePatternSpec {
   roadSource: RoadSource;
   roadSourceLabel: string;
   description: string;
+  needsRoads?: boolean;
   evaluator: PatternEvaluator;
 }
+
+const CANDIDATE_BY_ID = new Map<string, CandidatePatternSpec>();
 
 /**
  * Pre-defined candidates covering Big Road, Big Eye Boy, Small Road, Cockroach Road,
@@ -118,6 +121,7 @@ const CANDIDATE_PATTERNS: CandidatePatternSpec[] = [
     roadSource: 'big_eye',
     roadSourceLabel: 'Olho Grande',
     description: 'Quando o Olho Grande gera 2 ou mais círculos vermelhos seguidos, indica estabilidade do padrão.',
+    needsRoads: true,
     evaluator: (subHist, _br, bigEye) => {
       if (bigEye.length < 2) return null;
       const lastTwo = bigEye.slice(-2);
@@ -134,6 +138,7 @@ const CANDIDATE_PATTERNS: CandidatePatternSpec[] = [
     roadSource: 'big_eye',
     roadSourceLabel: 'Olho Grande',
     description: 'Identifica acúmulo de círculos azuis no Olho Grande projetando a quebra de padrão atual.',
+    needsRoads: true,
     evaluator: (subHist, _br, bigEye) => {
       if (bigEye.length < 2) return null;
       const lastTwo = bigEye.slice(-2);
@@ -152,6 +157,7 @@ const CANDIDATE_PATTERNS: CandidatePatternSpec[] = [
     roadSource: 'small_road',
     roadSourceLabel: 'Pequeno Caminho',
     description: 'Analisa o Pequeno Caminho (Gap 2) para detectar repetição do comportamento de colunas anteriores.',
+    needsRoads: true,
     evaluator: (subHist, _br, _be, smallRoad) => {
       if (smallRoad.length < 2) return null;
       const lastTwo = smallRoad.slice(-2);
@@ -170,6 +176,7 @@ const CANDIDATE_PATTERNS: CandidatePatternSpec[] = [
     roadSource: 'cockroach',
     roadSourceLabel: 'Cockroach Road',
     description: 'Analisa a Cockroach Road (Gap 3) quando atinge padrão de simetria pelas barras inclinadas vermelhas.',
+    needsRoads: true,
     evaluator: (subHist, _br, _be, _sm, cockroach) => {
       if (cockroach.length < 2) return null;
       const lastTwo = cockroach.slice(-2);
@@ -188,6 +195,7 @@ const CANDIDATE_PATTERNS: CandidatePatternSpec[] = [
     roadSource: 'confluence',
     roadSourceLabel: 'Confluência Máxima',
     description: 'Sinal de altíssima probabilidade: Olho Grande, Pequeno Caminho e Cockroach Road confirmam Vermelho juntas!',
+    needsRoads: true,
     evaluator: (subHist, _br, bigEye, smallRoad, cockroach) => {
       if (bigEye.length < 1 || smallRoad.length < 1 || cockroach.length < 1) return null;
       const lastBE = bigEye[bigEye.length - 1];
@@ -207,6 +215,7 @@ const CANDIDATE_PATTERNS: CandidatePatternSpec[] = [
     roadSource: 'confluence',
     roadSourceLabel: 'Confluência Dupla',
     description: 'Valida a tendência de alta da Grande Estrada confirmada simultaneamente pelo Olho Grande em Vermelho.',
+    needsRoads: true,
     evaluator: (subHist, _br, bigEye) => {
       if (subHist.length < 2 || bigEye.length < 1) return null;
       const lastRes = parseBaccaratResult(subHist[subHist.length - 1]?.result);
@@ -290,23 +299,80 @@ const CANDIDATE_PATTERNS: CandidatePatternSpec[] = [
   }
 ];
 
+for (const c of CANDIDATE_PATTERNS) {
+  CANDIDATE_BY_ID.set(c.id, c);
+}
+
+export interface BaccaratRoadSnapshot {
+  bigRoadCells: BigRoadCell[];
+  bigEyeSignals: ('RED' | 'BLUE')[];
+  smallRoadSignals: ('RED' | 'BLUE')[];
+  cockroachSignals: ('RED' | 'BLUE')[];
+}
+
+export function minedPatternNeedsRoads(minedId: string): boolean {
+  return Boolean(CANDIDATE_BY_ID.get(minedId)?.needsRoads);
+}
+
+export function buildBaccaratRoadSnapshot(chronoSubHistory: GameResult[]): BaccaratRoadSnapshot {
+  const { cells: bigRoadCells, occupied } = buildBigRoad(chronoSubHistory);
+  return {
+    bigRoadCells,
+    bigEyeSignals: computeDerivedRoadSignals(bigRoadCells, occupied, 1),
+    smallRoadSignals: computeDerivedRoadSignals(bigRoadCells, occupied, 2),
+    cockroachSignals: computeDerivedRoadSignals(bigRoadCells, occupied, 3)
+  };
+}
+
 /**
- * Evaluates whether a specific mined pattern ID triggers on the current history state.
+ * Evaluates a mined pattern using a precomputed chronological slice and optional precomputed road snapshot.
+ * Ideal for high-speed loops (e.g., 20,000-round backtests) without repeating Big Road builds.
+ */
+export function evaluateMinedPatternWithRoads(
+  minedId: string,
+  chronoSubHistory: GameResult[],
+  roadSnapshot?: BaccaratRoadSnapshot
+): 'PLAYER' | 'BANKER' | 'TIE' | null {
+  const candidate = CANDIDATE_BY_ID.get(minedId);
+  if (!candidate || chronoSubHistory.length < 3) return null;
+
+  if (!candidate.needsRoads) {
+    return candidate.evaluator(chronoSubHistory, [], [], [], []);
+  }
+
+  const snap = roadSnapshot || buildBaccaratRoadSnapshot(chronoSubHistory);
+  return candidate.evaluator(
+    chronoSubHistory,
+    snap.bigRoadCells,
+    snap.bigEyeSignals,
+    snap.smallRoadSignals,
+    snap.cockroachSignals
+  );
+}
+
+/**
+ * Evaluates whether a specific mined pattern ID triggers on the current history state (newest-first).
  */
 export function evaluateMinedPatternTrigger(minedId: string, history: GameResult[]): 'PLAYER' | 'BANKER' | 'TIE' | null {
-  const candidate = CANDIDATE_PATTERNS.find(c => c.id === minedId);
+  const candidate = CANDIDATE_BY_ID.get(minedId);
   if (!candidate || !history || history.length < 3) return null;
 
-  const chrono = [...history].reverse();
-  const baccItems = chrono.map(h => ({ result: h.result }));
-  const { cells: br } = buildBigRoad(baccItems);
-  const occ: boolean[][] = Array.from({ length: 100 }, () => Array(100).fill(false));
-  br.forEach(c => { if (c.row < 100 && c.col < 100) occ[c.row][c.col] = true; });
-  const be = computeDerivedRoadSignals(br, occ, 1);
-  const sm = computeDerivedRoadSignals(br, occ, 2);
-  const cr = computeDerivedRoadSignals(br, occ, 3);
+  // Bounded window (max 60 newest items) keeps evaluation O(1) even on 20,000-round buffers
+  const recentLimit = candidate.id === 'baccarat_markov_chain_predictor' ? 60 : (candidate.needsRoads ? 48 : 8);
+  const chrono = history.slice(0, recentLimit).reverse();
 
-  return candidate.evaluator(chrono, br, be, sm, cr);
+  if (!candidate.needsRoads) {
+    return candidate.evaluator(chrono, [], [], [], []);
+  }
+
+  const snap = buildBaccaratRoadSnapshot(chrono);
+  return candidate.evaluator(
+    chrono,
+    snap.bigRoadCells,
+    snap.bigEyeSignals,
+    snap.smallRoadSignals,
+    snap.cockroachSignals
+  );
 }
 
 /**
@@ -347,7 +413,11 @@ export function getInitialMinedBaccaratStrategies(): Strategy[] {
  * Mines and backtests patterns against history.
  * Returns ranked mined patterns with full stats and high assertiveness filtering.
  */
-export function mineBaccaratPatterns(history: GameResult[], minWinRate: number = 70): MinedBaccaratPattern[] {
+export function mineBaccaratPatterns(
+  history: GameResult[],
+  minWinRate: number = 70,
+  options?: { maxWindow?: number; maxEvalRounds?: number }
+): MinedBaccaratPattern[] {
   if (!history) return [];
 
   // If history is less than 3, return candidates with baseline template values
@@ -371,81 +441,166 @@ export function mineBaccaratPatterns(history: GameResult[], minWinRate: number =
     }));
   }
 
-  // Slice to the newest 300 rounds so 20,000-round rolling buffers never freeze the UI
-  const recentWindow = history.slice(0, 300);
+  const maxWindow = Math.max(10, options?.maxWindow ?? 300);
+  const maxEvaluationRounds = Math.max(10, options?.maxEvalRounds ?? 60);
+
+  // Slice to the newest maxWindow rounds so 20,000-round rolling buffers stay responsive
+  const recentWindow = history.slice(0, maxWindow);
   // Chronological order: index 0 is oldest, index N-1 is newest
   const chrono = [...recentWindow].reverse();
 
-  const maxEvaluationRounds = 60;
   const minStep = Math.min(2, chrono.length - 1);
   const startIdx = Math.max(minStep, chrono.length - maxEvaluationRounds);
 
-  // Precompute road structures once per step (shared across all 13 candidates)
-  const stepSnapshots: Array<{
-    subHist: GameResult[];
-    actualResult: BaccaratOutcome;
-    bigRoadCells: BigRoadCell[];
-    bigEyeSignals: ('RED' | 'BLUE')[];
-    smallRoadSignals: ('RED' | 'BLUE')[];
-    cockroachSignals: ('RED' | 'BLUE')[];
-  }> = [];
+  // Maintain incremental Big Road + Derived Roads across steps (100% identical to full rebuilds, ~30x faster)
+  const rows = 6;
+  const maxColsLimit = Math.max(120, chrono.length + 20);
+  const occupied: boolean[][] = Array.from({ length: Math.max(rows + 2, 12) }, () => Array(maxColsLimit).fill(false));
+  const bigRoadCells: BigRoadCell[] = [];
+  const bigEyeSignals: ('RED' | 'BLUE')[] = [];
+  const smallRoadSignals: ('RED' | 'BLUE')[] = [];
+  const cockroachSignals: ('RED' | 'BLUE')[] = [];
 
-  for (let i = startIdx; i < chrono.length; i++) {
-    const subHist = chrono.slice(0, i);
-    const baccHistItems = subHist.map(h => ({ result: h.result }));
-    const { cells: bigRoadCells } = buildBigRoad(baccHistItems);
+  let lastWinner: 'P' | 'B' | null = null;
+  let currentColumnStart = 0;
+  let row = 0;
+  let col = 0;
+  let pendingTiesAtStart = 0;
 
-    const bigRoadOccupied: boolean[][] = Array.from({ length: 6 }, () => Array(Math.max(12, bigRoadCells.length + 2)).fill(false));
-    bigRoadCells.forEach(c => {
-      if (c.row < 6 && c.col < bigRoadOccupied[0].length) bigRoadOccupied[c.row][c.col] = true;
+  const getColHeight = (colIndex: number): number => {
+    if (colIndex < 0) return 0;
+    let height = 0;
+    const maxRows = Math.min(50, occupied.length);
+    for (let r = 0; r < maxRows; r++) {
+      if (occupied[r]?.[colIndex]) height++;
+      else break;
+    }
+    return height;
+  };
+
+  const pushDerivedForCell = (r: number, c: number, gap: number, targetSignals: ('RED' | 'BLUE')[]) => {
+    if (!((c === gap && r >= 1) || c > gap)) return;
+    if (r === 0) {
+      const h1 = getColHeight(c - 1);
+      const h2 = getColHeight(c - 1 - gap);
+      targetSignals.push(h1 === h2 ? 'RED' : 'BLUE');
+    } else {
+      const targetCol = c - gap;
+      const hasCellAtSameRow = targetCol >= 0 && Boolean(occupied[r]?.[targetCol]);
+      if (hasCellAtSameRow) {
+        targetSignals.push('RED');
+      } else {
+        const hasCellAtRowAbove = targetCol >= 0 && r > 0 && Boolean(occupied[r - 1]?.[targetCol]);
+        targetSignals.push(hasCellAtRowAbove ? 'BLUE' : 'RED');
+      }
+    }
+  };
+
+  const advanceRoadWithOutcome = (outcome: BaccaratOutcome) => {
+    if (outcome === 'T') {
+      if (bigRoadCells.length > 0) {
+        bigRoadCells[bigRoadCells.length - 1].tieCount += 1;
+      } else {
+        pendingTiesAtStart += 1;
+      }
+      return;
+    }
+
+    if (lastWinner === null) {
+      lastWinner = outcome;
+      row = 0;
+      col = 0;
+      currentColumnStart = 0;
+    } else if (outcome === lastWinner) {
+      if (row + 1 < rows && !occupied[row + 1]?.[col]) {
+        row++;
+      } else {
+        col++;
+      }
+    } else {
+      lastWinner = outcome;
+      currentColumnStart = currentColumnStart + 1;
+      col = currentColumnStart;
+      while (occupied[0]?.[col]) {
+        col++;
+      }
+      currentColumnStart = col;
+      row = 0;
+    }
+
+    if (occupied[row]) {
+      occupied[row][col] = true;
+    }
+
+    bigRoadCells.push({
+      winner: outcome,
+      tieCount: pendingTiesAtStart,
+      row,
+      col
     });
+    pendingTiesAtStart = 0;
 
-    stepSnapshots.push({
-      subHist,
-      actualResult: parseBaccaratResult(chrono[i].result),
-      bigRoadCells,
-      bigEyeSignals: computeDerivedRoadSignals(bigRoadCells, bigRoadOccupied, 1),
-      smallRoadSignals: computeDerivedRoadSignals(bigRoadCells, bigRoadOccupied, 2),
-      cockroachSignals: computeDerivedRoadSignals(bigRoadCells, bigRoadOccupied, 3)
-    });
+    pushDerivedForCell(row, col, 1, bigEyeSignals);
+    pushDerivedForCell(row, col, 2, smallRoadSignals);
+    pushDerivedForCell(row, col, 3, cockroachSignals);
+  };
+
+  for (let i = 0; i < startIdx; i++) {
+    advanceRoadWithOutcome(parseBaccaratResult(chrono[i].result));
   }
 
-  const minedResults: MinedBaccaratPattern[] = [];
+  const candidateCount = CANDIDATE_PATTERNS.length;
+  const totalOccArr = new Int32Array(candidateCount);
+  const winsArr = new Int32Array(candidateCount);
+  const lossesArr = new Int32Array(candidateCount);
+  const tiesArr = new Int32Array(candidateCount);
+  const lastPredArr: Array<'PLAYER' | 'BANKER' | 'TIE'> = new Array(candidateCount).fill('BANKER');
 
-  for (const candidate of CANDIDATE_PATTERNS) {
-    let totalOccurrences = 0;
-    let wins = 0;
-    let losses = 0;
-    let ties = 0;
-    let lastPredictedEntry: 'PLAYER' | 'BANKER' | 'TIE' = 'BANKER';
+  for (let i = startIdx; i < chrono.length; i++) {
+    // Evaluators inspect at most the newest 60 rounds and tail 2 derived signals
+    const subHist = i > 60 ? chrono.slice(i - 60, i) : chrono.slice(0, i);
+    const actualResult = parseBaccaratResult(chrono[i].result);
 
-    for (const snap of stepSnapshots) {
+    for (let cIdx = 0; cIdx < candidateCount; cIdx++) {
+      const candidate = CANDIDATE_PATTERNS[cIdx];
       const prediction = candidate.evaluator(
-        snap.subHist,
-        snap.bigRoadCells,
-        snap.bigEyeSignals,
-        snap.smallRoadSignals,
-        snap.cockroachSignals
+        subHist,
+        bigRoadCells,
+        bigEyeSignals,
+        smallRoadSignals,
+        cockroachSignals
       );
 
       if (prediction) {
-        totalOccurrences++;
-        lastPredictedEntry = prediction;
+        totalOccArr[cIdx]++;
+        lastPredArr[cIdx] = prediction;
 
-        const actualResult = snap.actualResult;
         if (actualResult === ('T' as BaccaratOutcome)) {
-          ties++;
+          tiesArr[cIdx]++;
         } else if (
           (prediction === 'BANKER' && actualResult === 'B') ||
           (prediction === 'PLAYER' && actualResult === 'P') ||
           (prediction === 'TIE' && actualResult === ('T' as BaccaratOutcome))
         ) {
-          wins++;
+          winsArr[cIdx]++;
         } else {
-          losses++;
+          lossesArr[cIdx]++;
         }
       }
     }
+
+    advanceRoadWithOutcome(actualResult);
+  }
+
+  const minedResults: MinedBaccaratPattern[] = [];
+
+  for (let cIdx = 0; cIdx < candidateCount; cIdx++) {
+    const candidate = CANDIDATE_PATTERNS[cIdx];
+    const totalOccurrences = totalOccArr[cIdx];
+    const wins = winsArr[cIdx];
+    const losses = lossesArr[cIdx];
+    const ties = tiesArr[cIdx];
+    const lastPredictedEntry = lastPredArr[cIdx];
 
     const decisiveGames = wins + losses;
     const assertiveness = decisiveGames > 0 ? Number(((wins / decisiveGames) * 100).toFixed(1)) : 0;
@@ -488,29 +643,37 @@ export function mineBaccaratPatterns(history: GameResult[], minWinRate: number =
 export function convertMinedPatternsToStrategies(mined: MinedBaccaratPattern[]): Strategy[] {
   // Exclui automaticamente padrões minerados com assertividade abaixo de 40% apenas quando testados com 5+ ocorrências
   const filtered = mined.filter(m => m.totalOccurrences < 5 || m.assertiveness >= 40);
-  return filtered.map(m => ({
-    id: `mined-baccarat-${m.id}`,
-    name: m.name,
-    gameType: GameType.BACCARAT,
-    rules: {
-      baccaratPattern: [
-        { r: 0, c: 0, type: m.predictedEntry === 'BANKER' ? 'B' : 'P' },
-        { r: 0, c: 1, type: '?' }
-      ],
-      minedId: m.id,
-      roadSource: m.roadSource,
-      predictedEntry: m.predictedEntry
-    },
-    isActive: m.isActive,
-    isCustom: true,
-    createdAt: Date.now(),
-    performance: {
-      totalEntries: m.totalOccurrences,
-      wins: m.wins,
-      losses: m.losses,
-      winRate: m.assertiveness,
-      roi: m.totalOccurrences > 0 ? Number((((m.wins * 0.95 - m.losses) / m.totalOccurrences) * 100).toFixed(1)) : 0,
-      maxDrawdown: m.losses * 1.5
-    }
-  }));
+  return filtered.map(m => {
+    const payoutMultiplier = m.predictedEntry === 'BANKER' ? 0.95 : m.predictedEntry === 'TIE' ? 8 : 1;
+    const decisiveCount = m.predictedEntry === 'TIE' ? m.totalOccurrences : (m.wins + m.losses);
+    const roi = decisiveCount > 0
+      ? Number((((m.wins * payoutMultiplier - m.losses) / decisiveCount) * 100).toFixed(1))
+      : 0;
+
+    return {
+      id: `mined-baccarat-${m.id}`,
+      name: m.name,
+      gameType: GameType.BACCARAT,
+      rules: {
+        baccaratPattern: [
+          { r: 0, c: 0, type: m.predictedEntry === 'BANKER' ? 'B' : m.predictedEntry === 'TIE' ? 'T' : 'P' },
+          { r: 0, c: 1, type: '?' }
+        ],
+        minedId: m.id,
+        roadSource: m.roadSource,
+        predictedEntry: m.predictedEntry
+      },
+      isActive: m.isActive,
+      isCustom: true,
+      createdAt: Date.now(),
+      performance: {
+        totalEntries: m.totalOccurrences,
+        wins: m.wins,
+        losses: m.losses,
+        winRate: m.assertiveness,
+        roi,
+        maxDrawdown: m.losses * 1.5
+      }
+    };
+  });
 }

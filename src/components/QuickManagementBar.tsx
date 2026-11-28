@@ -2,6 +2,7 @@ import React from 'react';
 import { Shield, TrendingUp, DollarSign, Layers, Sliders, ChevronDown, Lock } from 'lucide-react';
 import { Bankroll, ManagementConfig, ManagementMode, GameType } from '../types';
 import { ChipSelector } from './ChipSelector';
+import { getManagementLevelSummary } from '../engines/progressionEngine';
 
 interface DecimalCommaInputProps {
   className?: string;
@@ -128,21 +129,41 @@ export const QuickManagementBar: React.FC<QuickManagementBarProps> = ({
           </div>
 
           {/* Stop Loss (Calculado) */}
-          <div className="bg-black/40 border border-red-500/10 hover:border-red-500/25 px-3 py-2 rounded-xl transition-all flex items-center gap-2.5" title="Stop Loss calculado automaticamente pelo tipo de gerenciamento e níveis de Gale">
-            <div className="p-1.5 bg-red-500/10 text-red-400 rounded-lg shrink-0">
-              <Shield size={14} />
-            </div>
-            <div className="flex-1 min-w-0">
-              <span className="text-[9px] text-red-500/80 uppercase font-black block leading-none mb-1">Stop Loss (Calc.)</span>
-              <div className="font-mono text-xs sm:text-sm font-black text-red-400 select-none tabular-nums" title={`R$ ${(bankroll.stopLoss || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}>
-                {!Number.isFinite(bankroll.stopLoss || 0)
-                  ? 'Ilimitado'
-                  : (bankroll.stopLoss || 0) >= 1_000_000
-                    ? `R$ ${new Intl.NumberFormat('pt-BR', { notation: 'compact', maximumFractionDigits: 1 }).format(bankroll.stopLoss || 0)}`
-                    : `R$ ${(bankroll.stopLoss || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+          {(() => {
+            const levelSummary = getManagementLevelSummary(management, bankroll.initialBalance || 1000, 1);
+            const displayStopLoss = bankroll.stopLoss || 0;
+            const formattedLevelBet = !Number.isFinite(levelSummary.levelBet)
+              ? 'Ilimitado'
+              : levelSummary.levelBet >= 1_000_000
+                ? `R$ ${new Intl.NumberFormat('pt-BR', { notation: 'compact', maximumFractionDigits: 1 }).format(levelSummary.levelBet)}`
+                : `R$ ${levelSummary.levelBet.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            const formattedStopLoss = !Number.isFinite(displayStopLoss)
+              ? 'Ilimitado'
+              : displayStopLoss >= 1_000_000
+                ? `R$ ${new Intl.NumberFormat('pt-BR', { notation: 'compact', maximumFractionDigits: 1 }).format(displayStopLoss)}`
+                : `R$ ${displayStopLoss.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            return (
+              <div
+                className="bg-black/40 border border-red-500/10 hover:border-red-500/25 px-3 py-2 rounded-xl transition-all flex items-center gap-2.5"
+                title={`Stop Loss = soma acumulada das apostas perdidas até ${levelSummary.levelLabel} (${formattedStopLoss}). Valor individual da aposta em ${levelSummary.levelLabel}: ${formattedLevelBet}.`}
+              >
+                <div className="p-1.5 bg-red-500/10 text-red-400 rounded-lg shrink-0">
+                  <Shield size={14} />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <span className="text-[9px] text-red-500/80 uppercase font-black block leading-tight tracking-tight mb-1">
+                    {bankroll.isCustomStopLoss ? 'Stop Loss (Manual)' : levelSummary.stopLossLabel}
+                  </span>
+                  <div className="font-mono text-xs sm:text-sm font-black text-red-400 select-none tabular-nums" title={formattedStopLoss}>
+                    {formattedStopLoss}
+                  </div>
+                  <span className="text-[9px] text-white/50 font-mono block leading-tight mt-0.5">
+                    Aposta {levelSummary.levelLabel}: {formattedLevelBet}
+                  </span>
+                </div>
               </div>
-            </div>
-          </div>
+            );
+          })()}
 
         </div>
 

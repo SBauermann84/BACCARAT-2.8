@@ -99,8 +99,13 @@ export const findMostProbableEntry = (history: any[], type: string) => {
   // Other games: Baccarat
   if (type === 'baccarat') {
      const relevantHistory = history.filter(h => h.gameType === type);
-     const lastResults = relevantHistory.map(h => h.result).slice(0, sampleSize);
-     if (lastResults.length < sampleSize) return null;
+     if (relevantHistory.length < sampleSize) return null;
+     const lastResults = relevantHistory.slice(0, sampleSize).map(h => {
+       const raw = String(h.result || '').toUpperCase().trim();
+       if (raw === 'B' || raw === 'BANKER' || raw === 'BANCA' || raw === 'BANQUEIRO') return 'B';
+       if (raw === 'T' || raw === 'TIE' || raw === 'TIER' || raw === 'EMPATE' || raw === 'E') return 'T';
+       return 'P';
+     });
 
      const calculateFreq = (val: string) => {
         return (lastResults.filter(r => r === val).length / sampleSize) * 100;

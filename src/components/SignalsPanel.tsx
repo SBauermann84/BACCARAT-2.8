@@ -8,11 +8,7 @@ import { getStrategyExplanation } from '../engines/dynamicStrategyEngine';
 import { useTranslation } from '../locales/translations';
 import {
   getPositionCountForSignal,
-  generateFibonacciSequence,
-  generatePadovanSequence,
-  generateStar22Sequence,
-  generateStar20Sequence,
-  clampManagementLevels,
+  getDynamicBetAndState,
   safeRoundMoney
 } from '../engines/progressionEngine';
 
@@ -25,78 +21,11 @@ interface SignalsPanelProps {
   currentBetSize?: number;
 }
 
-const getGaleChipMultiplier = (level: number, management: any): number => {
-  if (level <= 0) return 1;
-  const maxAllowed = clampManagementLevels(management?.levels);
-  const clampedLevel = Math.min(level, Math.max(0, maxAllowed));
-  if (clampedLevel <= 0) return 1;
-
-  const mode = management?.mode;
-  const multiplier = 2;
-
-  const seqLen = Math.max(105, clampedLevel + 5);
-  const star22Seq = generateStar22Sequence(seqLen);
-  const star20Seq = generateStar20Sequence(seqLen);
-  const fibSequence = generateFibonacciSequence(seqLen);
-  const padovanSequence = generatePadovanSequence(seqLen);
-
-  switch (mode) {
-    case 'martingale':
-    case 'reverse_martingale':
-      return Math.pow(multiplier, clampedLevel);
-    case 'soros':
-      return Math.pow(2, clampedLevel);
-    case 'system_1326': {
-      const cycle1326 = [1, 3, 2, 6];
-      const cappedStep = Math.min(3, Math.max(0, maxAllowed), clampedLevel);
-      return cycle1326[cappedStep] || 1;
-    }
-    case 'fibonacci':
-      return fibSequence[clampedLevel] || fibSequence[fibSequence.length - 1] || 1;
-    case 'cyclic': {
-      const cycle = [1, 2, 4, 8, 16];
-      return cycle[clampedLevel % cycle.length] || 1;
-    }
-    case 'sistema_2_ganhos':
-    case 'd_alembert':
-    case 'nivel_fixo_recuperacao':
-      return 1 + clampedLevel;
-    case 'oscars_grind':
-      return 1;
-    case 'sistema_2u_rec1':
-      return 1 + 2 * clampedLevel;
-    case 'labouchere': {
-      const lab = (management?.customLabouchereSequence && management.customLabouchereSequence.length > 0)
-        ? [...management.customLabouchereSequence]
-        : [1, 2, 3];
-      let units = lab.length === 1 ? lab[0] : lab[0] + lab[lab.length - 1];
-      for (let i = 0; i < clampedLevel; i++) {
-        lab.push(units);
-        units = lab.length === 1 ? lab[0] : lab[0] + lab[lab.length - 1];
-      }
-      return units;
-    }
-    case 'star_2_2':
-      return star22Seq[clampedLevel] || star22Seq[star22Seq.length - 1] || 1;
-    case 'star_2_0':
-      return star20Seq[clampedLevel] || star20Seq[star20Seq.length - 1] || 1;
-    case 'dutch': {
-      const dutchBlockIdx = Math.floor(clampedLevel / 3);
-      return 1 + dutchBlockIdx * 2;
-    }
-    case 'padovan':
-      return padovanSequence[clampedLevel] || padovanSequence[padovanSequence.length - 1] || 1;
-    case 'fixed':
-    case 'kelly_criterion':
-    default:
-      return 1;
-  }
-};
-
 const SignalsPanel: React.FC<SignalsPanelProps> = ({ signals, winRate = 0, strategies: propStrategies, currentGaleLevel = 0, sequenceBaseBet, currentBetSize }) => {
   const { tEntry } = useTranslation();
   const storeStrategies = useAppStore(state => state.strategies);
   const bankroll = useAppStore(state => state.bankroll);
+  const history = useAppStore(state => state.history);
   const rawBaseChip = bankroll?.management?.minChip && bankroll?.management?.minChip > 0 
     ? bankroll.management.minChip 
     : (bankroll?.management?.initialBet && bankroll?.management?.initialBet > 0 ? bankroll.management.initialBet : 1.00);
@@ -105,21 +34,28 @@ const SignalsPanel: React.FC<SignalsPanelProps> = ({ signals, winRate = 0, strat
   const strategies = propStrategies || storeStrategies;
   const [expandedSignals, setExpandedSignals] = React.useState<Record<number, boolean>>({});
 
-  const galeMultiplier = (currentBetSize !== undefined && currentBetSize > 0 && currentBaseChip > 0)
-    ? Number((currentBetSize / currentBaseChip).toFixed(4))
-    : getGaleChipMultiplier(currentGaleLevel, bankroll?.management);
+  const resolvedCurrentBet = React.useMemo(() => {
+    if (currentBetSize !== undefined && currentBetSize > 0) return currentBetSize;
+    if (bankroll?.management) {
+      return getDynamicBetAndState(history || [], bankroll.management, 1).currentBetSize;
+    }
+    return currentBaseChip;
+  }, [currentBetSize, bankroll?.management, history, currentBaseChip]);
+
+  const progressionRatio = currentBaseChip > 0
+    ? Number((resolvedCurrentBet / currentBaseChip).toFixed(4))
+    : 1;
 
   const getSignalBetAndChip = (signal: any) => {
     const positions = getPositionCountForSignal(signal, bankroll?.management?.gameTarget || GameType.BACCARAT);
-    const management = bankroll?.management;
 
-    if (positions === 1 && currentBetSize !== undefined && currentBetSize > 0) {
+    if (positions === 1 && resolvedCurrentBet > 0) {
       return {
-        totalCost: currentBetSize,
-        chipSize: currentBetSize
+        totalCost: safeRoundMoney(resolvedCurrentBet),
+        chipSize: safeRoundMoney(resolvedCurrentBet)
       };
     }
-    
+
     if (currentGaleLevel === 0) {
       const totalCost = safeRoundMoney(positions * currentBaseChip);
       return {
@@ -128,11 +64,11 @@ const SignalsPanel: React.FC<SignalsPanelProps> = ({ signals, winRate = 0, strat
       };
     } else {
       const seqBase = currentBaseChip * positions;
-      const targetTotal = seqBase * galeMultiplier;
+      const targetTotal = seqBase * progressionRatio;
       const chipSize = targetTotal / positions;
       const roundedChipSize = Math.max(currentBaseChip, Math.round(chipSize / currentBaseChip) * currentBaseChip);
       const totalCost = safeRoundMoney(roundedChipSize * positions);
-      
+
       return {
         totalCost,
         chipSize: safeRoundMoney(roundedChipSize)
@@ -367,7 +303,7 @@ const SignalsPanel: React.FC<SignalsPanelProps> = ({ signals, winRate = 0, strat
                                   const effectiveUnits = (strategy.gameType === GameType.BACCARAT && strategy.rules.bets.length === 1)
                                     ? 1
                                     : (bet.amount || 1);
-                                  const spotAmount = effectiveUnits * currentBaseChip * galeMultiplier;
+                                  const spotAmount = safeRoundMoney(effectiveUnits * currentBaseChip * progressionRatio);
                                   const bTarget = String(bet.target || '').toLowerCase();
                                   const spotLabel = bet.type === 'dozen'
                                     ? `${bet.target}ª Dúzia`
@@ -387,7 +323,7 @@ const SignalsPanel: React.FC<SignalsPanelProps> = ({ signals, winRate = 0, strat
                                 </div>
                                 <div className="text-[#c6a34f] font-black uppercase tracking-wider">
                                   {(() => {
-                                    const baseMultiplier = currentBaseChip * galeMultiplier;
+                                    const stepUnitAmount = currentBaseChip * progressionRatio;
                                     const totalCost = (getSignalBetAndChip(signal).totalCost);
                                     const firstBet = strategy.rules?.bets?.[0];
                                     if (firstBet) {
@@ -410,7 +346,7 @@ const SignalsPanel: React.FC<SignalsPanelProps> = ({ signals, winRate = 0, strat
                                         : (t === 'number' || t === 'pleno') ? 36
                                         : (t === 'color' || t === 'even_chance' || t === 'par' || t === 'ímpar') ? 2
                                         : 3;
-                                      const netProfit = (effectiveUnits * baseMultiplier * mult) - totalCost;
+                                      const netProfit = (effectiveUnits * stepUnitAmount * mult) - totalCost;
                                       return `LUCRO LÍQUIDO: R$ ${Math.max(0, netProfit).toFixed(2).replace('.', ',')}`;
                                     }
                                     return `LUCRO LÍQUIDO: R$ ${(totalCost * 0.95).toFixed(2).replace('.', ',')}`;

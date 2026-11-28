@@ -105,3 +105,86 @@ export const safeStorage: SynchronousStorage = {
     }
   }
 };
+
+const pendingWrites = new Map<string, { value: string; storage: SynchronousStorage }>();
+const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let flushListenersAttached = false;
+
+export function flushCoalescedStorage(): void {
+  pendingTimers.forEach((timer) => clearTimeout(timer));
+  pendingTimers.clear();
+  if (pendingWrites.size === 0) return;
+
+  pendingWrites.forEach(({ value, storage }, key) => {
+    storage.setItem(key, value);
+  });
+  pendingWrites.clear();
+}
+
+function ensureFlushListeners(): void {
+  if (flushListenersAttached || typeof window === 'undefined') return;
+  flushListenersAttached = true;
+
+  window.addEventListener('pagehide', flushCoalescedStorage);
+  window.addEventListener('beforeunload', flushCoalescedStorage);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushCoalescedStorage();
+      }
+    });
+  }
+}
+
+/**
+ * Coalesces rapid consecutive writes (e.g. fast clicks on 20k history)
+ * so UI frames and entry signal updates are never stalled by synchronous localStorage I/O.
+ */
+export function createCoalescedStorage(
+  baseStorage: SynchronousStorage = safeStorage,
+  delayMs: number = 250
+): SynchronousStorage {
+  return {
+    getItem: (key: string): string | null => {
+      const pending = pendingWrites.get(key);
+      if (pending) return pending.value;
+      return baseStorage.getItem(key);
+    },
+
+    setItem: (key: string, value: string): void => {
+      // Keep Node / SSR unit tests strictly synchronous
+      if (typeof window === 'undefined' || delayMs <= 0) {
+        baseStorage.setItem(key, value);
+        return;
+      }
+
+      ensureFlushListeners();
+      pendingWrites.set(key, { value, storage: baseStorage });
+
+      const existingTimer = pendingTimers.get(key);
+      if (existingTimer) clearTimeout(existingTimer);
+
+      const timer = setTimeout(() => {
+        pendingTimers.delete(key);
+        const latest = pendingWrites.get(key);
+        if (latest) {
+          pendingWrites.delete(key);
+          latest.storage.setItem(key, latest.value);
+        }
+      }, delayMs);
+
+      pendingTimers.set(key, timer);
+    },
+
+    removeItem: (key: string): void => {
+      const existingTimer = pendingTimers.get(key);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        pendingTimers.delete(key);
+      }
+      pendingWrites.delete(key);
+      baseStorage.removeItem(key);
+    }
+  };
+}
+

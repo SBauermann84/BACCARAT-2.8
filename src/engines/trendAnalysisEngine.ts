@@ -496,7 +496,7 @@ export const trendAnalysisEngine = {
     const cols = 13;
     const totalCells = rows * cols;
     
-    const chronoHistory = [...bacHistory].reverse().slice(-totalCells);
+    const chronoHistory = bacHistory.slice(0, totalCells).reverse();
     const grid: Record<string, string> = {};
     
     chronoHistory.forEach((h, i) => {

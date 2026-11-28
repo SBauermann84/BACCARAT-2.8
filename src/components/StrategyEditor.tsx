@@ -29,9 +29,10 @@ import {
   Flame,
   Info
 } from 'lucide-react';
-import { GameType, Strategy, ManagementMode } from '../types';
+import { GameType, Strategy, ManagementMode, ManagementConfig, RiskProfile } from '../types';
 import { COLOR_MAP, ROULETTE_RACE_SEQUENCE } from '../constants';
 import { checkWin } from '../engines/statsEngine';
+import { getInitialProgressionState, updateProgressionState, calculatePayoutRatioForEntry } from '../engines/progressionEngine';
 
 interface StrategyEditorProps {
   strategy: Strategy;
@@ -113,7 +114,6 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
     ? strategy.management.levels 
     : (strategy.rules?.maxGale !== undefined ? strategy.rules.maxGale : 2);
   const initialProgressionMode = strategy.management?.mode || strategy.rules?.progressionMode || ManagementMode.MARTINGALE;
-  const progressionMultiplier = 2.0;
 
   const [maxGale, setMaxGale] = useState<number>(initialMaxGale);
   const [progressionMode, setProgressionMode] = useState<ManagementMode>(initialProgressionMode);
@@ -200,7 +200,6 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
         baccaratPattern,
         maxGale,
         progressionMode,
-        progressionMultiplier,
         triggerConfig: {
           selectedPositions,
           minDelay,
@@ -230,7 +229,6 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
         ...(strategy.management || {} as any),
         mode: progressionMode,
         levels: maxGale,
-        multiplier: progressionMultiplier,
         initialBet: totalBet > 0 ? totalBet : (strategy.management?.initialBet || 1)
       }
     };
@@ -330,13 +328,11 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
       gameType,
       maxGale,
       progressionMode,
-      progressionMultiplier,
       rules: {
         bets,
         baccaratPattern,
         maxGale,
         progressionMode,
-        progressionMultiplier,
         triggerConfig: {
           selectedPositions,
           minDelay,
@@ -1470,53 +1466,57 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
       let g1Wins = 0;
       let g2Wins = 0;
       let totalWins = 0;
-      let currentGale = 0;
       let totalProfitUnits = 0;
       let maxLossStreak = 0;
       let currentLossStreak = 0;
+
+      const baseBetUnits = totalBet > 0 ? totalBet : 1;
+      const simMgmtConfig: ManagementConfig = {
+        mode: progressionMode,
+        profile: RiskProfile.MODERATE,
+        initialBet: baseBetUnits,
+        minBet: 1,
+        minChip: baseBetUnits,
+        levels: maxGale,
+        gameTarget: GameType.ROULETTE,
+        initialBalance: 1000
+      };
+      const payoutRatio = calculatePayoutRatioForEntry(undefined, { rules: { bets } }) ?? 1;
+      let progState = getInitialProgressionState(simMgmtConfig, 1);
 
       for (let i = historyList.length - 1; i >= 0; i--) {
         const spin = historyList[i];
         const num = typeof spin.result === 'number' ? spin.result : Number(spin.result);
         if (isNaN(num)) continue;
 
-        const profit = calculatePayout(num);
-        const isWin = profit > 0;
+        const unitProfit = calculatePayout(num);
+        const isWin = unitProfit > 0;
+        const stepLevel = progState.currentLevel || 0;
+        const scale = baseBetUnits > 0 ? progState.currentBetSize / baseBetUnits : 1;
+        const scaledProfit = unitProfit * scale;
 
         if (isWin) {
-          if (currentGale === 0) g0Wins++;
-          else if (currentGale === 1) g1Wins++;
-          else if (currentGale === 2) g2Wins++;
+          if (stepLevel === 0) g0Wins++;
+          else if (stepLevel === 1) g1Wins++;
+          else if (stepLevel === 2) g2Wins++;
           totalWins++;
-          
-          let betMult = 1;
-          if (progressionMode === ManagementMode.MARTINGALE) {
-            betMult = Math.pow(progressionMultiplier || 2, currentGale);
-          } else if (progressionMode === ManagementMode.FIBONACCI) {
-            const fibs = [1, 1, 2, 3, 5, 8, 13, 21, 34, 55];
-            betMult = fibs[Math.min(currentGale, fibs.length - 1)];
-          } else if (progressionMode === ManagementMode.D_ALEMBERT) {
-            betMult = 1 + currentGale;
-          }
-          
-          totalProfitUnits += profit * betMult;
-          currentGale = 0;
+          totalProfitUnits += scaledProfit;
           currentLossStreak = 0;
         } else {
-          let betMult = 1;
-          if (progressionMode === ManagementMode.MARTINGALE) {
-            betMult = Math.pow(progressionMultiplier || 2, currentGale);
-          }
-          totalProfitUnits -= (totalBet || 1) * betMult;
+          totalProfitUnits -= progState.currentBetSize;
           currentLossStreak++;
           if (currentLossStreak > maxLossStreak) maxLossStreak = currentLossStreak;
-
-          if (currentGale < maxGale) {
-            currentGale++;
-          } else {
-            currentGale = 0;
-          }
         }
+
+        progState = updateProgressionState(
+          progState,
+          isWin,
+          isWin ? scaledProfit : -progState.currentBetSize,
+          simMgmtConfig,
+          1,
+          baseBetUnits,
+          payoutRatio
+        );
       }
 
       const winRate = totalSpins > 0 ? (totalWins / totalSpins) * 100 : 0;
@@ -1539,7 +1539,7 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
       };
     }
     return null;
-  }, [bets, rouletteHistory, gameType, totalBet, maxGale, progressionMode, progressionMultiplier]);
+  }, [bets, rouletteHistory, gameType, totalBet, maxGale, progressionMode]);
 
   const getResultType = (num: number) => {
     const profit = calculatePayout(num);
@@ -2393,7 +2393,6 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                     baccaratPattern,
                     maxGale,
                     progressionMode,
-                    progressionMultiplier,
                     triggerConfig: {
                       selectedPositions,
                       minDelay,
@@ -2423,7 +2422,6 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                     ...(strategy.management || {} as any),
                     mode: progressionMode,
                     levels: maxGale,
-                    multiplier: progressionMultiplier,
                     initialBet: totalBet > 0 ? totalBet : (strategy.management?.initialBet || 1)
                   }
                 };

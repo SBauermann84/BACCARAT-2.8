@@ -190,7 +190,6 @@ export const calculateCumulativeGaleLoss = (
   }
 
   const levelsCount = clampManagementLevels(config.levels);
-  const multiplier = 2;
   const seqLen = Math.max(105, levelsCount + 5);
   const fibSequence = generateFibonacciSequence(seqLen);
   const padovanSequence = generatePadovanSequence(seqLen);
@@ -254,7 +253,7 @@ export const calculateCumulativeGaleLoss = (
 
     switch (config.mode) {
       case ManagementMode.MARTINGALE:
-        units = Math.pow(multiplier, i);
+        units = Math.pow(2, i);
         break;
       case ManagementMode.FIBONACCI:
         units = fibSequence[i] || fibSequence[fibSequence.length - 1];
@@ -320,6 +319,167 @@ export const calculateCumulativeGaleLoss = (
   }
 
   return safeRoundMoney(totalInvested);
+};
+
+export interface ManagementLevelSummary {
+  levelsCount: number;
+  levelLabel: string;
+  stopLossLabel: string;
+  levelBet: number;
+  cumulativeStopLoss: number;
+}
+
+export const getManagementLevelSummary = (
+  config: ManagementConfig,
+  initialBalance: number = 1000,
+  positionCount?: number
+): ManagementLevelSummary => {
+  const isBaccarat = config.gameTarget === GameType.BACCARAT;
+  const baseChip = config.minChip && config.minChip > 0
+    ? config.minChip
+    : (config.initialBet && config.initialBet > 0 ? config.initialBet : (isBaccarat ? 1.00 : 0.10));
+  const optimalBaccaratChip = isBaccarat
+    ? getOptimalChipSize(config.initialBet || 1.00, 1, true, config.minBet, config.maxBet, config.minChip)
+    : baseChip;
+  const effectiveBaseUnit = isBaccarat ? optimalBaccaratChip : baseChip;
+
+  let N = 1;
+  if (positionCount !== undefined && positionCount > 0) {
+    N = positionCount;
+  } else if (isBaccarat) {
+    N = 1;
+  } else if (config.initialBet && config.initialBet > baseChip) {
+    N = Math.max(1, Math.round(config.initialBet / baseChip));
+  } else {
+    N = 24;
+  }
+
+  const levelsCount = clampManagementLevels(config.levels);
+  const cumulativeStopLoss = calculateCumulativeGaleLoss(config, initialBalance, positionCount);
+  const protUnits = getProtectionUnitsForConfig(config, isBaccarat);
+
+  const clampStepBet = (units: number): number => {
+    const levelChipValue = safeRoundMoney(effectiveBaseUnit * units);
+    let mainBet = safeRoundMoney(levelChipValue * N);
+    if (config.minBet !== undefined && config.minBet > 0) mainBet = Math.max(config.minBet, mainBet);
+    if (config.maxBet !== undefined && config.maxBet > 0) mainBet = Math.min(config.maxBet, mainBet);
+    const protectionBet = protUnits > 0 ? safeRoundMoney(levelChipValue * protUnits) : 0;
+    return safeRoundMoney(mainBet + protectionBet);
+  };
+
+  if (config.mode === ManagementMode.FIXED) {
+    return {
+      levelsCount,
+      levelLabel: 'Fixa',
+      stopLossLabel: levelsCount > 0 ? `Stop Loss (Soma G0–G${levelsCount})` : 'Stop Loss (G0)',
+      levelBet: clampStepBet(1),
+      cumulativeStopLoss
+    };
+  }
+
+  if (
+    config.mode === ManagementMode.SOROS ||
+    config.mode === ManagementMode.REVERSE_MARTINGALE ||
+    config.mode === ManagementMode.SYSTEM_1326
+  ) {
+    const roundsRisked = Math.max(1, levelsCount || 1);
+    let posUnits = 1;
+    if (config.mode === ManagementMode.SYSTEM_1326) {
+      const cycle1326 = [1, 3, 2, 6];
+      posUnits = cycle1326[Math.min(3, levelsCount)] || 1;
+    } else if (levelsCount > 0) {
+      posUnits = Math.pow(2, levelsCount - 1);
+    }
+    return {
+      levelsCount,
+      levelLabel: levelsCount === 0 ? 'G0' : `N${levelsCount}`,
+      stopLossLabel: `Stop Loss (${roundsRisked} ${roundsRisked === 1 ? 'Perda' : 'Perdas'})`,
+      levelBet: clampStepBet(posUnits),
+      cumulativeStopLoss
+    };
+  }
+
+  if (config.mode === ManagementMode.KELLY_CRITERION) {
+    const minUnitBet = safeRoundMoney(effectiveBaseUnit * N);
+    const simBal = initialBalance > 0 ? initialBalance : 1000;
+    let kellyMain = safeRoundMoney(Math.max(minUnitBet, simBal * 0.02));
+    if (config.minBet !== undefined && config.minBet > 0) kellyMain = Math.max(config.minBet, kellyMain);
+    if (config.maxBet !== undefined && config.maxBet > 0) kellyMain = Math.min(config.maxBet, kellyMain);
+    const protBet = protUnits > 0 ? safeRoundMoney((kellyMain / N) * protUnits) : 0;
+    return {
+      levelsCount,
+      levelLabel: '2%',
+      stopLossLabel: levelsCount > 0 ? `Stop Loss (Soma G0–G${levelsCount})` : 'Stop Loss (G0)',
+      levelBet: safeRoundMoney(kellyMain + protBet),
+      cumulativeStopLoss
+    };
+  }
+
+  const seqLen = Math.max(105, levelsCount + 5);
+  const fibSequence = generateFibonacciSequence(seqLen);
+  const padovanSequence = generatePadovanSequence(seqLen);
+  const star22Seq = generateStar22Sequence(seqLen);
+  const star20Seq = generateStar20Sequence(seqLen);
+
+  let units = 1;
+  switch (config.mode) {
+    case ManagementMode.MARTINGALE:
+      units = Math.pow(2, levelsCount);
+      break;
+    case ManagementMode.FIBONACCI:
+      units = fibSequence[levelsCount] || fibSequence[fibSequence.length - 1];
+      break;
+    case ManagementMode.OSCARS_GRIND:
+      units = 1;
+      break;
+    case ManagementMode.CYCLIC: {
+      const cycle = [1, 2, 4, 8, 16];
+      units = cycle[levelsCount % cycle.length] || 1;
+      break;
+    }
+    case ManagementMode.SISTEMA_2_GANHOS:
+    case ManagementMode.D_ALEMBERT:
+    case ManagementMode.NIVEL_FIXO_RECUPERACAO:
+      units = 1 + levelsCount;
+      break;
+    case ManagementMode.SISTEMA_2U_REC1:
+      units = 1 + 2 * levelsCount;
+      break;
+    case ManagementMode.STAR_2_2:
+      units = star22Seq[levelsCount] || star22Seq[star22Seq.length - 1];
+      break;
+    case ManagementMode.STAR_2_0:
+      units = star20Seq[levelsCount] || star20Seq[star20Seq.length - 1];
+      break;
+    case ManagementMode.DUTCH:
+      units = 1 + Math.floor(levelsCount / 3) * 2;
+      break;
+    case ManagementMode.PADOVAN:
+      units = padovanSequence[levelsCount] || padovanSequence[padovanSequence.length - 1];
+      break;
+    case ManagementMode.LABOUCHERE: {
+      let labList = (config.customLabouchereSequence && config.customLabouchereSequence.length > 0)
+        ? [...config.customLabouchereSequence]
+        : [1, 2, 3];
+      for (let i = 0; i <= levelsCount; i++) {
+        if (labList.length === 0) labList = [1, 2, 3];
+        units = labList.length === 1 ? labList[0] : labList[0] + labList[labList.length - 1];
+        labList.push(units);
+      }
+      break;
+    }
+    default:
+      units = 1 + levelsCount;
+      break;
+  }
+
+  return {
+    levelsCount,
+    levelLabel: `G${levelsCount}`,
+    stopLossLabel: levelsCount > 0 ? `Stop Loss (Soma G0–G${levelsCount})` : 'Stop Loss (G0)',
+    levelBet: clampStepBet(units),
+    cumulativeStopLoss
+  };
 };
 
 export const calculatePayoutRatioForEntry = (entry: string | undefined, sig?: any): number | undefined => {
@@ -451,7 +611,6 @@ export const calculateStrategyTotalRecoveryBet = (
   initialBet: number, // Total initial bet of the strategy (sum of all chips)
   step: number,       // Passed as minimum chip/step or initialChip
   isBaccarat: boolean,
-  multiplier: number = 2,
   level: number = 1,
   targetPayoutRatio?: number
 ): number => {
@@ -490,11 +649,10 @@ export const calculateRecoveryBet = (
   initialBet: number,
   step: number,
   isBaccarat: boolean,
-  multiplier: number = 2,
   level: number = 1,
   targetPayoutRatio?: number
 ): number => {
-  return calculateStrategyTotalRecoveryBet(cycleLoss, positionCount, initialBet, step, isBaccarat, multiplier, level, targetPayoutRatio);
+  return calculateStrategyTotalRecoveryBet(cycleLoss, positionCount, initialBet, step, isBaccarat, level, targetPayoutRatio);
 };
 
 export const updateProgressionState = (
@@ -520,7 +678,6 @@ export const updateProgressionState = (
       );
   const initialBet = safeRoundMoney(initialChip * N);
   const levelsCount = clampManagementLevels(config.levels);
-  const multiplier = 2;
   const seqLen = Math.max(105, levelsCount + 5);
   const fibSequence = generateFibonacciSequence(seqLen);
   const padovanSequence = generatePadovanSequence(seqLen);
@@ -650,7 +807,7 @@ export const updateProgressionState = (
         if (config.keepAtMaxGale && levelsCount > 0) {
           currentLevel = levelsCount - 1;
           consecutiveWins = levelsCount - 1;
-          currentBet = sequenceBaseBet * Math.pow(multiplier, currentLevel);
+          currentBet = sequenceBaseBet * Math.pow(2, currentLevel);
         } else {
           currentBet = initialBet;
           consecutiveWins = 0;
@@ -658,7 +815,7 @@ export const updateProgressionState = (
         }
       } else {
         currentLevel = consecutiveWins;
-        currentBet = sequenceBaseBet * Math.pow(multiplier, currentLevel);
+        currentBet = sequenceBaseBet * Math.pow(2, currentLevel);
       }
     } else {
       currentBet = initialBet;
@@ -1088,6 +1245,7 @@ export const updateProgressionState = (
   }
 
   const preserveFractionalPrecision =
+    config.mode === ManagementMode.SOROS ||
     config.mode === ManagementMode.KELLY_CRITERION ||
     (config.mode === ManagementMode.STAR_2_2 && consecutiveWins === 1);
 
@@ -1268,7 +1426,6 @@ export const calculateStopLossForLossSequence = (
   const isBaccarat = config.gameTarget === GameType.BACCARAT;
   const N = Math.max(1, positionCount);
   const chip = baseChip > 0 ? safeRoundMoney(baseChip) : 0.10;
-  const multiplier = 2;
   const N_losses = Math.max(1, Math.min(MAX_MANAGEMENT_LEVELS, Math.floor(lossCount)));
 
   const seqLen = Math.max(105, N_losses + 5);
@@ -1292,7 +1449,7 @@ export const calculateStopLossForLossSequence = (
 
     switch (config.mode) {
       case ManagementMode.MARTINGALE:
-        units = Math.pow(multiplier, i - 1);
+        units = Math.pow(2, i - 1);
         break;
       case ManagementMode.FIBONACCI:
         units = fibSequence[i - 1] || fibSequence[fibSequence.length - 1];

@@ -28,7 +28,6 @@ const defaultConfig: ManagementConfig = {
   profile: RiskProfile.MODERATE,
   initialBet: 10,
   levels: 100,
-  multiplier: 2,
   gameTarget: GameType.BACCARAT
 };
 
@@ -300,19 +299,19 @@ test('runManagementModesComparison evaluates created strategies, 20,000 rounds, 
   assert.equal(specificSummary.sourceMode, 'custom-user-pb');
   assert.equal(specificSummary.modes.length, 18);
 
-  // Even if stale multiplier is passed in config, Martingale doubles cleanly from 1X unit (2^level)
-  const staleMultiplierCfg: ManagementConfig = {
+  // Martingale doubles cleanly from 1X unit (2^level) purely without multiplier config
+  const pureMgCfg: ManagementConfig = {
     ...defaultConfig,
     mode: ManagementMode.MARTINGALE,
     initialBet: 10,
-    levels: 100,
-    multiplier: 5
+    minChip: 10,
+    levels: 100
   };
-  let mgState = getInitialProgressionState(staleMultiplierCfg, 1);
+  let mgState = getInitialProgressionState(pureMgCfg, 1);
   assert.equal(mgState.currentBetSize, 10);
-  mgState = updateProgressionState(mgState, false, -10, staleMultiplierCfg, 1, undefined, 1);
+  mgState = updateProgressionState(mgState, false, -10, pureMgCfg, 1, undefined, 1);
   assert.equal(mgState.currentBetSize, 20);
-  mgState = updateProgressionState(mgState, false, -20, staleMultiplierCfg, 1, undefined, 1);
+  mgState = updateProgressionState(mgState, false, -20, pureMgCfg, 1, undefined, 1);
   assert.equal(mgState.currentBetSize, 40);
 });
 
@@ -462,3 +461,255 @@ test('AdaptiveSensitivity modes (auto, low, medium, high) calibrate aggressivene
   assert.equal(useAppStore.getState().settings.adaptiveSensitivity, 'auto');
 });
 
+test('baccaratPatternMiningEngine ROI, statsEngine normalization, trendAnalysisEngine, and large mined-strategy comparison run fast and accurately', async () => {
+  const {
+    convertMinedPatternsToStrategies,
+    evaluateMinedPatternTrigger,
+    getInitialMinedBaccaratStrategies
+  } = await import('./baccaratPatternMiningEngine');
+  const { findMostProbableEntry } = await import('./statsEngine');
+  const { trendAnalysisEngine } = await import('./trendAnalysisEngine');
+
+  // 1. convertMinedPatternsToStrategies uses actual entry payout (1.0 Player vs 0.95 Banker vs 8 Tie)
+  const sampleMined = [
+    {
+      id: 'test-player',
+      name: 'Player Test',
+      roadSource: 'big_road' as const,
+      roadSourceLabel: 'Grande Estrada',
+      description: 'desc',
+      predictedEntry: 'PLAYER' as const,
+      totalOccurrences: 11,
+      wins: 8,
+      losses: 2,
+      ties: 1,
+      assertiveness: 80,
+      confidence: 80,
+      isActive: true,
+      ruleCode: 'test-player',
+      triggerCondition: () => 'PLAYER' as const
+    },
+    {
+      id: 'test-banker',
+      name: 'Banker Test',
+      roadSource: 'big_road' as const,
+      roadSourceLabel: 'Grande Estrada',
+      description: 'desc',
+      predictedEntry: 'BANKER' as const,
+      totalOccurrences: 10,
+      wins: 8,
+      losses: 2,
+      ties: 0,
+      assertiveness: 80,
+      confidence: 80,
+      isActive: true,
+      ruleCode: 'test-banker',
+      triggerCondition: () => 'BANKER' as const
+    },
+    {
+      id: 'test-tie',
+      name: 'Tie Test',
+      roadSource: 'bead_plate' as const,
+      roadSourceLabel: 'Bead Plate',
+      description: 'desc',
+      predictedEntry: 'TIE' as const,
+      totalOccurrences: 10,
+      wins: 2,
+      losses: 8,
+      ties: 0,
+      assertiveness: 20,
+      confidence: 20,
+      isActive: true,
+      ruleCode: 'test-tie',
+      triggerCondition: () => 'TIE' as const
+    }
+  ];
+  const converted = convertMinedPatternsToStrategies(sampleMined);
+  // Player: (8 * 1 - 2) / 10 = 60.0%
+  assert.equal(converted.find(s => s.id === 'mined-baccarat-test-player')?.performance.roi, 60);
+  // Banker: (8 * 0.95 - 2) / 10 = 56.0%
+  assert.equal(converted.find(s => s.id === 'mined-baccarat-test-banker')?.performance.roi, 56);
+  // Tie (skipped by >= 40 filter when totalOccurrences >= 5; check with < 5 occurrences)
+  const lowSampleTie = convertMinedPatternsToStrategies([{ ...sampleMined[2], totalOccurrences: 4, wins: 1, losses: 3, assertiveness: 25 }]);
+  // Tie: (1 * 8 - 3) / 4 = +125.0%
+  assert.equal(lowSampleTie[0].performance.roi, 125);
+
+  // 2. evaluateMinedPatternTrigger detects dragon banker & ping-pong cleanly
+  const dragonBankerHist = makeBaccaratHistoryNewestFirst(['P', 'B', 'B', 'B']);
+  assert.equal(evaluateMinedPatternTrigger('bigroad_dragon_banker', dragonBankerHist), 'BANKER');
+  const pingPongHist = makeBaccaratHistoryNewestFirst(['P', 'B', 'P', 'B']);
+  assert.equal(evaluateMinedPatternTrigger('bigroad_ping_pong', pingPongHist), 'PLAYER');
+
+  // 3. findMostProbableEntry normalizes full labels ('PLAYER'/'BANKER')
+  const fullLabelHist: GameResult[] = ['BANKER', 'BANKER', 'BANKER', 'BANKER', 'PLAYER'].map((res, idx) => ({
+    id: `fl-${idx}`,
+    gameType: GameType.BACCARAT,
+    result: res,
+    timestamp: 1_700_000_000_000 + (5 - idx) * 1000,
+    sessionId: 'norm-sess',
+    metadata: {}
+  }));
+  const prob = findMostProbableEntry(fullLabelHist, GameType.BACCARAT);
+  assert.ok(prob, 'findMostProbableEntry must detect dominance on full string labels');
+  assert.equal(prob?.entry, 'BANKER');
+
+  const altLabelHist: GameResult[] = ['BANKER', 'PLAYER', 'BANKER', 'PLAYER', 'BANKER'].map((res, idx) => ({
+    id: `alt-${idx}`,
+    gameType: GameType.BACCARAT,
+    result: res,
+    timestamp: 1_700_000_000_000 + (5 - idx) * 1000,
+    sessionId: 'norm-sess',
+    metadata: {}
+  }));
+  const altProb = findMostProbableEntry(altLabelHist, GameType.BACCARAT);
+  assert.ok(altProb, 'findMostProbableEntry must detect alternation on full string labels');
+  assert.equal(altProb?.entry, 'PLAYER');
+
+  // 4. trendAnalysisEngine returns consistent trends on newest-first history
+  const trendHist = makeBaccaratHistoryNewestFirst(['P', 'P', 'P', 'B', 'B', 'P', 'B', 'B', 'B', 'B']);
+  const trends = trendAnalysisEngine.getBaccaratTrends(trendHist);
+  assert.ok(trends.mostAssertive, 'Should detect a mostAssertive trend');
+
+  // 5. Fast 5,000-round comparison WITH ALL 13 mined Baccarat strategies active
+  const allMinedStrategies = getInitialMinedBaccaratStrategies();
+  const block5k: Array<'P' | 'B' | 'T'> = ['P', 'B', 'P', 'B', 'P', 'P', 'B', 'B', 'T', 'P', 'B', 'P', 'P', 'B', 'P', 'B', 'B', 'B', 'P', 'T'];
+  const chrono5k: Array<'P' | 'B' | 'T'> = [];
+  for (let i = 0; i < 250; i++) chrono5k.push(...block5k);
+  const hist5k = makeBaccaratHistoryNewestFirst(chrono5k);
+
+  const t0 = Date.now();
+  const summary5k = runManagementModesComparison(hist5k, GameType.BACCARAT, 1000, {
+    strategies: allMinedStrategies,
+    sourceMode: 'COMBINED'
+  });
+  const elapsedMs = Date.now() - t0;
+  assert.equal(summary5k.historyCount, 5000);
+  assert.equal(summary5k.modes.length, 18);
+  assert.ok(summary5k.strategySummaries.length > 0, 'Mined strategies should record occurrences');
+  assert.ok(elapsedMs < 3000, `5,000-round comparison with all mined road strategies must stay fast, took ${elapsedMs}ms`);
+});
+
+test('StrategyBaseSummary calculates exact payout ROI and identifies bestManagementMode per strategy', () => {
+  const alwaysPlayer: Strategy = {
+    id: 'test-roi-player',
+    name: 'Sempre Player (ROI)',
+    gameType: GameType.BACCARAT,
+    isActive: true,
+    rules: { predictedEntry: 'PLAYER', bets: [{ type: 'even_chance', target: 'player', amount: 1 }] },
+    performance: { winRate: 0, totalEntries: 0, wins: 0, losses: 0, roi: 0, maxDrawdown: 0 }
+  };
+  const alwaysBanker: Strategy = {
+    id: 'test-roi-banker',
+    name: 'Sempre Banker (ROI)',
+    gameType: GameType.BACCARAT,
+    isActive: true,
+    rules: { predictedEntry: 'BANKER', bets: [{ type: 'even_chance', target: 'banker', amount: 1 }] },
+    performance: { winRate: 0, totalEntries: 0, wins: 0, losses: 0, roi: 0, maxDrawdown: 0 }
+  };
+
+  // First 2 rounds skipped for online evaluation (i >= 2); remaining 10 rounds: 8P, 2B
+  const chrono: Array<'P' | 'B' | 'T'> = ['P', 'B', 'P', 'P', 'P', 'P', 'P', 'P', 'P', 'P', 'B', 'B'];
+  const history = makeBaccaratHistoryNewestFirst(chrono);
+
+  const summary = runManagementModesComparison(history, GameType.BACCARAT, 1000, {
+    strategies: [alwaysPlayer, alwaysBanker],
+    sourceMode: 'COMBINED'
+  });
+
+  const pSum = summary.strategySummaries.find(s => s.id === 'test-roi-player');
+  const bSum = summary.strategySummaries.find(s => s.id === 'test-roi-banker');
+
+  assert.ok(pSum, 'Player summary must exist');
+  assert.ok(bSum, 'Banker summary must exist');
+
+  // Player: 8 wins * 1.0 - 2 losses = +6 units over 10 decisive -> +60.0% ROI
+  assert.equal(pSum.winRate, 80);
+  assert.equal(pSum.roi, 60);
+  assert.ok(pSum.bestManagementMode, 'Player strategy must have a ranked bestManagementMode');
+  assert.ok(pSum.bestManagementLabel && pSum.bestManagementLabel.length > 0);
+
+  // Banker: 2 wins * 0.95 - 8 losses = -6.1 units over 10 decisive -> -61.0% ROI
+  assert.equal(bSum.winRate, 20);
+  assert.equal(bSum.roi, -61);
+  assert.ok(bSum.bestManagementMode, 'Banker strategy must have a ranked bestManagementMode');
+});
+
+test('Incremental mineBaccaratPatterns, shared-snapshot findStrategySignalsSync, atomic addResult, and coalescedStorage', async () => {
+  const { mineBaccaratPatterns, getInitialMinedBaccaratStrategies } = await import('./baccaratPatternMiningEngine');
+  const { useAppStore } = await import('../store/useAppStore');
+  const { createCoalescedStorage, flushCoalescedStorage } = await import('../utils/safeStorage');
+
+  // 1. Mixed 300-round P/B/T history with ties and streaks -> fast mining & signal check
+  const sampleBlock: Array<'P' | 'B' | 'T'> = [
+    'P', 'P', 'P', 'B', 'T', 'B', 'B', 'P', 'B', 'P',
+    'B', 'B', 'B', 'B', 'P', 'P', 'T', 'B', 'P', 'P'
+  ];
+  const chrono300: Array<'P' | 'B' | 'T'> = [];
+  for (let i = 0; i < 15; i++) chrono300.push(...sampleBlock);
+  const hist300 = makeBaccaratHistoryNewestFirst(chrono300);
+
+  const tMine0 = Date.now();
+  const mined = mineBaccaratPatterns(hist300, 50);
+  const mineElapsed = Date.now() - tMine0;
+  assert.equal(mined.length, 13, 'All 13 mined candidate patterns should be evaluated');
+  assert.ok(mineElapsed < 50, `Incremental mineBaccaratPatterns(300) should run fast, took ${mineElapsed}ms`);
+
+  const allMinedStrats = getInitialMinedBaccaratStrategies();
+  const tSig0 = Date.now();
+  const sigs = strategyEngine.findStrategySignalsSync(allMinedStrats, hist300, GameType.BACCARAT, 50);
+  const sigElapsed = Date.now() - tSig0;
+  assert.ok(Array.isArray(sigs), 'Signals array should be returned');
+  assert.ok(sigElapsed < 30, `Shared-snapshot findStrategySignalsSync should run fast, took ${sigElapsed}ms`);
+
+  // 2. Atomic addResult with bankrollBalance option
+  useAppStore.getState().resetHistory(GameType.BACCARAT);
+  useAppStore.getState().resetBacktestHistory(GameType.BACCARAT);
+  const startBal = useAppStore.getState().bankrollBaccarat.balance;
+  useAppStore.getState().addResult(
+    {
+      id: 'atomic-1',
+      gameType: GameType.BACCARAT,
+      result: 'P',
+      timestamp: 9_000_000,
+      sessionId: 'sess-atomic',
+      metadata: { betTarget: 'PLAYER', betSize: 10 },
+      profit: 10,
+      isWin: true,
+      betSize: 10
+    },
+    { bankrollBalance: Number((startBal + 10).toFixed(2)) }
+  );
+  assert.equal(useAppStore.getState().historyBaccarat[0].id, 'atomic-1');
+  assert.equal(useAppStore.getState().bankrollBaccarat.balance, Number((startBal + 10).toFixed(2)));
+  useAppStore.getState().resetHistory(GameType.BACCARAT);
+  useAppStore.getState().resetBacktestHistory(GameType.BACCARAT);
+
+  // 3. Coalesced storage read-your-writes & flush behavior (including simulated browser window timer mode)
+  const mem = new Map<string, string>();
+  const fakeBase = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => { mem.set(k, v); },
+    removeItem: (k: string) => { mem.delete(k); }
+  };
+  const syncCoalesced = createCoalescedStorage(fakeBase, 200);
+  syncCoalesced.setItem('k1', 'v1');
+  assert.equal(syncCoalesced.getItem('k1'), 'v1');
+
+  // Simulate browser window presence to verify buffering + flushCoalescedStorage
+  const origWindow = (globalThis as any).window;
+  try {
+    (globalThis as any).window = { addEventListener: () => {} };
+    const asyncCoalesced = createCoalescedStorage(fakeBase, 5000);
+    asyncCoalesced.setItem('k2', 'pending-val');
+    assert.equal(asyncCoalesced.getItem('k2'), 'pending-val', 'Should read buffered value immediately before flush');
+    assert.equal(mem.has('k2'), false, 'Should defer underlying setItem until flush');
+    flushCoalescedStorage();
+    assert.equal(mem.get('k2'), 'pending-val', 'flushCoalescedStorage must flush pending writes synchronously');
+  } finally {
+    if (origWindow === undefined) {
+      delete (globalThis as any).window;
+    } else {
+      (globalThis as any).window = origWindow;
+    }
+  }
+});

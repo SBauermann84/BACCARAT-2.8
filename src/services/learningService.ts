@@ -1,6 +1,6 @@
 import { GameType, GameResult } from '../types';
 import { COLOR_MAP, ROULETTE_ZONES } from '../constants';
-import { safeStorage } from '../utils/safeStorage';
+import { safeStorage, createCoalescedStorage } from '../utils/safeStorage';
 
 export interface HistoricalRecommendation {
   entry: string;
@@ -23,7 +23,9 @@ interface PatternTransition {
 
 // In-memory fast pattern graph for sub-millisecond lookups
 const inMemoryPatterns: Record<string, PatternTransition> = {};
+let inMemoryPatternCount = 0;
 let isHydrated = false;
+const learningStorage = createCoalescedStorage(safeStorage, 500);
 
 // Helper feature extractors for Roulette
 const getRouletteFeatures = (num: number) => {
@@ -90,11 +92,12 @@ export const learningService = {
   hydrate() {
     if (isHydrated) return;
     try {
-      const cached = safeStorage.getItem('casino_historical_patterns_v2');
+      const cached = learningStorage.getItem('casino_historical_patterns_v2');
       if (cached) {
         const parsed = JSON.parse(cached);
         if (parsed && typeof parsed === 'object') {
           Object.assign(inMemoryPatterns, parsed);
+          inMemoryPatternCount = Object.keys(inMemoryPatterns).length;
         }
       }
       isHydrated = true;
@@ -124,7 +127,7 @@ export const learningService = {
         compactPatterns[key] = val;
       });
 
-      safeStorage.setItem('casino_historical_patterns_v2', JSON.stringify(compactPatterns));
+      learningStorage.setItem('casino_historical_patterns_v2', JSON.stringify(compactPatterns));
     } catch (e) {
       console.warn('[learningService] Persist warning:', e);
     }
@@ -140,12 +143,15 @@ export const learningService = {
 
     if (!inMemoryPatterns[patternKey]) {
       // Prevent in-memory unbounded heap bloat: if exceeds 1500 keys, prune lowest occurrence patterns
-      const keys = Object.keys(inMemoryPatterns);
-      if (keys.length > 1500) {
-        const sortedKeys = keys.sort((a, b) => (inMemoryPatterns[a]?.occurrences || 0) - (inMemoryPatterns[b]?.occurrences || 0));
-        // Delete bottom 400 keys
-        for (let i = 0; i < 400; i++) {
-          delete inMemoryPatterns[sortedKeys[i]];
+      if (inMemoryPatternCount > 1500) {
+        const keys = Object.keys(inMemoryPatterns);
+        if (keys.length > 1500) {
+          const sortedKeys = keys.sort((a, b) => (inMemoryPatterns[a]?.occurrences || 0) - (inMemoryPatterns[b]?.occurrences || 0));
+          const removeCount = Math.min(400, sortedKeys.length);
+          for (let i = 0; i < removeCount; i++) {
+            delete inMemoryPatterns[sortedKeys[i]];
+          }
+          inMemoryPatternCount = keys.length - removeCount;
         }
       }
 
@@ -154,6 +160,7 @@ export const learningService = {
         outcomes: { [nextOutcome]: 1 },
         lastUpdated: Date.now()
       };
+      inMemoryPatternCount++;
     } else {
       const node = inMemoryPatterns[patternKey];
       node.occurrences += 1;
@@ -246,13 +253,13 @@ export const learningService = {
       .filter(record => record.gameType === GameType.BACCARAT)
       .flatMap(record => record.archivedOperations || []);
 
-    const allBaccarat = [...pastBaccaratOps, ...backtestHistoryBaccarat, ...historyBaccarat];
+    const allBaccarat = [...pastBaccaratOps, ...backtestHistoryBaccarat.slice(0, 2000), ...historyBaccarat.slice(0, 2000)];
     const uniqueBaccaratMap = new Map<string, GameResult>();
     allBaccarat.forEach((r, idx) => {
       const key = r.id || `${r.timestamp}_${r.result}_${idx}`;
       uniqueBaccaratMap.set(key, r);
     });
-    this.indexResults(Array.from(uniqueBaccaratMap.values()), GameType.BACCARAT);
+    this.indexResults(Array.from(uniqueBaccaratMap.values()).slice(0, 2500), GameType.BACCARAT);
   },
 
   /**
@@ -302,8 +309,9 @@ export const learningService = {
     const candidates: HistoricalRecommendation[] = [];
 
     if (gameType === GameType.ROULETTE) {
-      // Normalize history to numbers (most recent first)
-      const numList: number[] = historyOrSequence.map(item => {
+      // Normalize history to numbers (most recent first) - only last 8 spins needed
+      const recentSlice = historyOrSequence.slice(0, 8);
+      const numList: number[] = recentSlice.map(item => {
         if (typeof item === 'object' && item !== null && 'result' in item) {
           return Number(item.result);
         }
@@ -313,7 +321,7 @@ export const learningService = {
       if (numList.length < 2) return null;
 
       // Extract features for the recent numbers (chronological: oldest to latest in the window)
-      const recentSpins = numList.slice(0, 8).reverse();
+      const recentSpins = numList.reverse();
       const features = recentSpins.map(n => getRouletteFeatures(n)).filter(Boolean);
 
       const dimensions: Array<{ dim: string; label: string }> = [
@@ -362,17 +370,16 @@ export const learningService = {
         }
       }
     } else {
-      // Baccarat
-      const baccOutcomes: string[] = historyOrSequence.map(item => {
-        if (typeof item === 'object' && item !== null && 'result' in item) {
-          return getBaccaratFeatures(item.result).outcome;
-        }
-        return getBaccaratFeatures(item).outcome;
-      });
+      // Baccarat: only the newest 8 rounds are inspected for k=2..5 patterns
+      const recentSlice = historyOrSequence.slice(0, 8);
+      if (recentSlice.length < 2) return null;
 
-      if (baccOutcomes.length < 2) return null;
-
-      const recentHands = baccOutcomes.slice(0, 8).reverse();
+      const recentHands: string[] = [];
+      for (let i = recentSlice.length - 1; i >= 0; i--) {
+        const item = recentSlice[i];
+        const raw = typeof item === 'object' && item !== null && 'result' in item ? item.result : item;
+        recentHands.push(getBaccaratFeatures(raw).outcome);
+      }
 
       for (let k = 5; k >= 2; k--) {
         if (recentHands.length < k) continue;

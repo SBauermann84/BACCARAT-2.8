@@ -4,7 +4,12 @@ import { learningService } from '../services/learningService';
 import { ROULETTE_RACE_SEQUENCE, ROULETTE_ZONES, detectRegionalSector, REGIONAL_BETS_DEFINITIONS, REGIONAL_SECTOR_UNITS } from '../constants';
 import { calculateProportionalCoverage } from './progressionEngine';
 import { getEnrichedRules } from '../lib/rulesEnricher';
-import { evaluateMinedPatternTrigger } from './baccaratPatternMiningEngine';
+import {
+  buildBaccaratRoadSnapshot,
+  evaluateMinedPatternWithRoads,
+  minedPatternNeedsRoads,
+  BaccaratRoadSnapshot
+} from './baccaratPatternMiningEngine';
 
 export interface StrategySignal {
   type: 'strong' | 'moderate';
@@ -31,6 +36,11 @@ export const strategyEngine = {
     
     // Get historical recommendation across full history synchronously
     const historicalRec = learningService.getRecommendedEntrySync(gameType, history, minWinRate);
+
+    // Lazily shared Baccarat chronological buffers & road snapshot across all mined strategies
+    let sharedChrono60: GameResult[] | null = null;
+    let sharedChrono48: GameResult[] | null = null;
+    let sharedRoadSnapshot: BaccaratRoadSnapshot | null = null;
 
     for (const strategy of activeStrategies) {
       const enrichedRules = getEnrichedRules(strategy.name, strategy.rules, strategy.gameType);
@@ -69,9 +79,23 @@ export const strategyEngine = {
         const minedId = enrichedRules?.minedId || (strategy.rules as any)?.minedId;
 
         if (minedId) {
-          const trigger = evaluateMinedPatternTrigger(minedId, history);
-          if (trigger) {
-            signalValue = trigger === 'BANKER' ? 'B' : trigger === 'PLAYER' ? 'P' : 'T';
+          if (history.length >= 3) {
+            if (!sharedChrono60) {
+              sharedChrono60 = history.slice(0, 60).reverse();
+              sharedChrono48 = sharedChrono60.length > 48 ? sharedChrono60.slice(sharedChrono60.length - 48) : sharedChrono60;
+            }
+            const chronoSub = minedId === 'baccarat_markov_chain_predictor' ? sharedChrono60 : sharedChrono48!;
+            let roadSnap: BaccaratRoadSnapshot | undefined;
+            if (minedPatternNeedsRoads(minedId)) {
+              if (!sharedRoadSnapshot) {
+                sharedRoadSnapshot = buildBaccaratRoadSnapshot(sharedChrono48!);
+              }
+              roadSnap = sharedRoadSnapshot;
+            }
+            const trigger = evaluateMinedPatternWithRoads(minedId, chronoSub, roadSnap);
+            if (trigger) {
+              signalValue = trigger === 'BANKER' ? 'B' : trigger === 'PLAYER' ? 'P' : 'T';
+            }
           }
         } else if (enrichedRules?.sequencePattern && Array.isArray(enrichedRules.sequencePattern) && enrichedRules.sequencePattern.length > 0 && enrichedRules?.predictedEntry) {
           signalValue = evaluateBaccaratSequencePattern(enrichedRules.sequencePattern, enrichedRules.predictedEntry, history);
@@ -349,16 +373,12 @@ export function evaluateBaccaratSequencePattern(
   predictedEntry: string,
   historyNewestFirst: GameResult[]
 ): 'P' | 'B' | 'T' | null {
-  if (!Array.isArray(sequencePattern) || sequencePattern.length === 0) return null;
-  if (!historyNewestFirst || historyNewestFirst.length < sequencePattern.length) return null;
+  const patLen = Array.isArray(sequencePattern) ? sequencePattern.length : 0;
+  if (patLen === 0 || !historyNewestFirst || historyNewestFirst.length < patLen) return null;
 
-  const recentChrono = historyNewestFirst
-    .slice(0, sequencePattern.length)
-    .reverse()
-    .map(h => normalizeBaccaratOutcome(h.result));
-
-  for (let i = 0; i < sequencePattern.length; i++) {
-    if (recentChrono[i] !== normalizeBaccaratOutcome(sequencePattern[i])) {
+  for (let i = 0; i < patLen; i++) {
+    const histItem = historyNewestFirst[patLen - 1 - i];
+    if (normalizeBaccaratOutcome(histItem.result) !== normalizeBaccaratOutcome(sequencePattern[i])) {
       return null;
     }
   }

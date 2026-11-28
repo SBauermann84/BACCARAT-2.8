@@ -6,6 +6,7 @@ import {
   calculateStopLossForLossSequence,
   getDynamicBetAndState,
   getInitialProgressionState,
+  getManagementLevelSummary,
   getOptimalChipSize,
   getPositionCountForSignal,
   getProtectionUnitsForConfig,
@@ -26,7 +27,6 @@ const makeBaccaratConfig = (
   minBet: 1,
   minChip: 1,
   levels: 10,
-  multiplier: 2,
   gameTarget: GameType.BACCARAT,
   keepAtMaxGale: false,
   initialBalance: 1000,
@@ -408,13 +408,12 @@ test('backtestEngine evaluates Baccarat 0.95 Banker payout and 18-mode compariso
   assert.equal(comp.initialBet, 10);
 });
 
-test('Martingale falls back to 2x if multiplier is <= 1 and doubles across live losses, holds on Tie Push, and resets on Win', () => {
+test('Martingale doubles 2x purely without multiplier config across live losses, holds on Tie Push, and resets on Win', () => {
   const brokenMultCfg = makeBaccaratConfig(ManagementMode.MARTINGALE, {
     initialBet: 5,
     minBet: 5,
     minChip: 5,
-    levels: 5,
-    multiplier: 1
+    levels: 5
   });
   let mg = getInitialProgressionState(brokenMultCfg, 1);
   assert.equal(mg.currentBetSize, 5);
@@ -585,3 +584,113 @@ test('Soros with keepAtMaxGale: true holds peak bet across consecutive wins unti
   sk = updateProgressionState(sk, false, -20, sorosKeepCfg, 1, undefined, 1);
   assert.equal(sk.currentBetSize, 5);
 });
+
+test('Soros reinvests exact bet + Banker (0.95:1) profit without rounding up out-of-pocket capital', () => {
+  const sorosBankerCfg = makeBaccaratConfig(ManagementMode.SOROS, {
+    initialBet: 1,
+    minBet: 1,
+    minChip: 1,
+    levels: 3
+  });
+  let sb = getInitialProgressionState(sorosBankerCfg, 1);
+  assert.equal(sb.currentBetSize, 1);
+  sb = updateProgressionState(sb, true, 0.95, sorosBankerCfg, 1, undefined, 0.95);
+  assert.equal(sb.currentBetSize, 1.95);
+  sb = updateProgressionState(sb, true, 1.85, sorosBankerCfg, 1, undefined, 0.95);
+  assert.equal(sb.currentBetSize, 3.80);
+  sb = updateProgressionState(sb, true, 3.61, sorosBankerCfg, 1, undefined, 0.95);
+  assert.equal(sb.currentBetSize, 1);
+});
+
+test('getManagementLevelSummary distinguishes Martingale individual level bets (1,2,4,8,16,32) from cumulative Stop Loss (1,3,7,15,31,63)', () => {
+  const expectedBets = [1, 2, 4, 8, 16, 32];
+  const expectedSums = [1, 3, 7, 15, 31, 63];
+
+  for (let lvl = 0; lvl <= 5; lvl++) {
+    const cfg = makeBaccaratConfig(ManagementMode.MARTINGALE, { levels: lvl });
+    const summary = getManagementLevelSummary(cfg, 1000, 1);
+    assert.equal(summary.levelsCount, lvl);
+    assert.equal(summary.levelLabel, `G${lvl}`);
+    assert.equal(summary.levelBet, expectedBets[lvl]);
+    assert.equal(summary.cumulativeStopLoss, expectedSums[lvl]);
+    assert.equal(
+      summary.stopLossLabel,
+      lvl === 0 ? 'Stop Loss (G0)' : `Stop Loss (Soma G0–G${lvl})`
+    );
+  }
+});
+
+test('getManagementLevelSummary matches per-level bet and cumulative Stop Loss across all other 17 modes', () => {
+  // Fibonacci: [1, 1, 2, 3] => G3 bet=3, sum=7
+  const fib = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.FIBONACCI, { levels: 3 }), 1000, 1);
+  assert.equal(fib.levelBet, 3);
+  assert.equal(fib.cumulativeStopLoss, 7);
+
+  // D'Alembert / 2 Ganhos / NFR84: [1, 2, 3, 4] => G3 bet=4, sum=10
+  for (const mode of [ManagementMode.D_ALEMBERT, ManagementMode.SISTEMA_2_GANHOS, ManagementMode.NIVEL_FIXO_RECUPERACAO]) {
+    const s = getManagementLevelSummary(makeBaccaratConfig(mode, { levels: 3 }), 1000, 1);
+    assert.equal(s.levelBet, 4);
+    assert.equal(s.cumulativeStopLoss, 10);
+  }
+
+  // Sistema +2U / -1U: [1, 3, 5, 7] => G3 bet=7, sum=16
+  const s2u = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.SISTEMA_2U_REC1, { levels: 3 }), 1000, 1);
+  assert.equal(s2u.levelBet, 7);
+  assert.equal(s2u.cumulativeStopLoss, 16);
+
+  // Cyclic [1, 2, 4, 8, 16]: G3=8 (sum=15), G5 wraps to 1 (sum=32)
+  const cyc3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.CYCLIC, { levels: 3 }), 1000, 1);
+  assert.equal(cyc3.levelBet, 8);
+  assert.equal(cyc3.cumulativeStopLoss, 15);
+  const cyc5 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.CYCLIC, { levels: 5 }), 1000, 1);
+  assert.equal(cyc5.levelBet, 1);
+  assert.equal(cyc5.cumulativeStopLoss, 32);
+
+  // Dutch: G0..G2=1, G3=3 => sum=6
+  const dutch3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.DUTCH, { levels: 3 }), 1000, 1);
+  assert.equal(dutch3.levelBet, 3);
+  assert.equal(dutch3.cumulativeStopLoss, 6);
+
+  // Padovan, Star 2.0, Star 2.2, Labouchere, Oscar's Grind, Fixed, Kelly, Soros, Reverse Martingale, 1-3-2-6
+  const pad3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.PADOVAN, { levels: 3 }), 1000, 1);
+  assert.equal(pad3.levelBet, 2);
+  assert.equal(pad3.cumulativeStopLoss, 5);
+
+  const star20 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.STAR_2_0, { levels: 3 }), 1000, 1);
+  assert.equal(star20.levelBet, 1);
+  assert.equal(star20.cumulativeStopLoss, 4);
+
+  const star22 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.STAR_2_2, { levels: 3 }), 1000, 1);
+  assert.equal(star22.levelBet, 2);
+  assert.equal(star22.cumulativeStopLoss, 6);
+
+  const lab3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.LABOUCHERE, { levels: 3 }), 1000, 1);
+  assert.equal(lab3.levelBet, 7);
+  assert.equal(lab3.cumulativeStopLoss, 22);
+
+  const osc3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.OSCARS_GRIND, { levels: 3 }), 1000, 1);
+  assert.equal(osc3.levelBet, 1);
+  assert.equal(osc3.cumulativeStopLoss, 4);
+
+  const fixed3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.FIXED, { levels: 3 }), 1000, 1);
+  assert.equal(fixed3.levelBet, 1);
+  assert.equal(fixed3.cumulativeStopLoss, 4);
+
+  const kelly3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.KELLY_CRITERION, { levels: 3 }), 1000, 1);
+  assert.equal(kelly3.levelLabel, '2%');
+  assert.equal(kelly3.levelBet, 20);
+  assert.equal(kelly3.cumulativeStopLoss, 77.63);
+
+  const soros3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.SOROS, { levels: 3 }), 1000, 1);
+  assert.equal(soros3.levelBet, 4);
+  assert.equal(soros3.cumulativeStopLoss, 3);
+
+  const rev3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.REVERSE_MARTINGALE, { levels: 3 }), 1000, 1);
+  assert.equal(rev3.levelBet, 4);
+  assert.equal(rev3.cumulativeStopLoss, 3);
+
+  const s1326 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.SYSTEM_1326, { levels: 3 }), 1000, 1);
+  assert.equal(s1326.levelBet, 6);
+  assert.equal(s1326.cumulativeStopLoss, 3);
+});
+
