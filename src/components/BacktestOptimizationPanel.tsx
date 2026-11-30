@@ -1,10 +1,9 @@
 import React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
 import { GameType, GameResult } from '../types';
-import {
-  runManagementModesComparison,
-  ManagementComparisonSummary
-} from '../engines/backtestEngine';
+import { ManagementComparisonSummary } from '../engines/backtestEngine';
+import { runManagementModesComparisonAsync } from '../engines/managementComparisonAsync';
 import {
   Award,
   Trash2,
@@ -26,7 +25,17 @@ export const BacktestOptimizationPanel: React.FC = () => {
     seedGameHistory,
     resetBacktestHistory,
     resetHistory
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((state) => ({
+      backtestHistoryBaccarat: state.backtestHistoryBaccarat,
+      historyBaccarat: state.historyBaccarat,
+      strategiesBaccarat: state.strategiesBaccarat,
+      strategies: state.strategies,
+      seedGameHistory: state.seedGameHistory,
+      resetBacktestHistory: state.resetBacktestHistory,
+      resetHistory: state.resetHistory
+    }))
+  );
 
   const [comparisonBankroll, setComparisonBankroll] = React.useState<number>(1000);
   const [comparisonBankrollInput, setComparisonBankrollInput] = React.useState<string>('1000');
@@ -54,13 +63,48 @@ export const BacktestOptimizationPanel: React.FC = () => {
     [activeBaccaratStrategies]
   );
 
-  // Automatic real-time backtest calculation whenever Mesa Baccarat history, strategies, bankroll, or source changes
-  const comparisonResult: ManagementComparisonSummary | null = React.useMemo(() => {
-    if (activeHistory.length < 6) return null;
-    return runManagementModesComparison(activeHistory, GameType.BACCARAT, comparisonBankroll, {
-      strategies: activeBaccaratStrategies,
-      sourceMode
-    });
+  // Automatic non-blocking Web Worker backtest calculation whenever history, strategies, bankroll, or source changes
+  const [comparisonResult, setComparisonResult] = React.useState<ManagementComparisonSummary | null>(null);
+  const [isCalculating, setIsCalculating] = React.useState<boolean>(false);
+
+  React.useEffect(() => {
+    if (activeHistory.length < 6) {
+      setComparisonResult(null);
+      setIsCalculating(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setIsCalculating(true);
+
+    const timer = setTimeout(() => {
+      runManagementModesComparisonAsync(
+        activeHistory,
+        GameType.BACCARAT,
+        comparisonBankroll,
+        {
+          strategies: activeBaccaratStrategies,
+          sourceMode
+        },
+        controller.signal
+      )
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setComparisonResult(res);
+            setIsCalculating(false);
+          }
+        })
+        .catch((err) => {
+          if (err?.name !== 'AbortError' && !controller.signal.aborted) {
+            setIsCalculating(false);
+          }
+        });
+    }, 30);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [activeHistory, comparisonBankroll, activeBaccaratStrategies, sourceMode]);
 
   const comparisonInitialBet = Math.max(0.01, Number((comparisonBankroll * 0.01).toFixed(2)));
@@ -137,6 +181,11 @@ export const BacktestOptimizationPanel: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs text-white/70 font-mono tabular-nums shrink-0">
+          {isCalculating && (
+            <span className="text-amber-300 font-semibold animate-pulse">
+              Calculando...
+            </span>
+          )}
           <span>Coleta automática ativa</span>
           <span aria-hidden="true" className="text-white/30">·</span>
           <strong className="text-[#c6a34f]">
@@ -513,22 +562,26 @@ export const BacktestOptimizationPanel: React.FC = () => {
       })()}
 
       {/* Results Section */}
-      {!comparisonResult || comparisonResult.modes.length === 0 ? (
+      {(!comparisonResult || comparisonResult.modes.length === 0) && (
         <div className="bg-[#111111] border border-white/10 rounded-2xl p-10 text-center space-y-3">
           <div className="mx-auto w-11 h-11 rounded-full bg-white/5 flex items-center justify-center text-[#c6a34f]">
-            <TrendingUp size={20} />
+            <TrendingUp size={20} className={isCalculating ? 'animate-pulse' : ''} />
           </div>
           <h3 className="text-sm font-semibold text-white">
-            {activeHistory.length < 9
-              ? 'Aguardando rodadas da Mesa Baccarat para cálculo automático'
-              : 'Nenhum sinal emitido pela estratégia filtrada nesta amostra'}
+            {isCalculating
+              ? 'Calculando comparativo dos 18 modos em segundo plano...'
+              : activeHistory.length < 9
+                ? 'Aguardando rodadas da Mesa Baccarat para cálculo automático'
+                : 'Nenhum sinal emitido pela estratégia filtrada nesta amostra'}
           </h3>
           <p className="text-xs text-white/55 max-w-lg mx-auto leading-relaxed">
-            {activeHistory.length < 9
-              ? `Você possui ${activeHistory.length} rodada(s) acumulada(s). Insira seus resultados normalmente no painel Mesa Baccarat AI (mínimo de 9 rodadas) e o backtest dos 18 modos com Stop-Loss 50% será calculado automaticamente aqui.`
-              : 'A estratégia selecionada não encontrou gatilhos suficientes nesta amostra. Selecione "Criadas + IA" ou continue inserindo rodadas na Mesa Baccarat.'}
+            {isCalculating
+              ? `Simulando 18 modos de gerenciamento sobre ${activeHistory.length.toLocaleString('pt-BR')} rodadas sem travar a interface.`
+              : activeHistory.length < 9
+                ? `Você possui ${activeHistory.length} rodada(s) acumulada(s). Insira seus resultados normalmente no painel Mesa Baccarat AI (mínimo de 9 rodadas) e o backtest dos 18 modos com Stop-Loss 50% será calculado automaticamente aqui.`
+                : 'A estratégia selecionada não encontrou gatilhos suficientes nesta amostra. Selecione "Criadas + IA" ou continue inserindo rodadas na Mesa Baccarat.'}
           </p>
-          {activeHistory.length >= 9 && (
+          {!isCalculating && activeHistory.length >= 9 && (
             <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
               <button
                 type="button"
@@ -540,7 +593,8 @@ export const BacktestOptimizationPanel: React.FC = () => {
             </div>
           )}
         </div>
-      ) : (
+      )}
+      {comparisonResult && comparisonResult.modes.length > 0 && (
         <div className="space-y-5">
           {/* KPI Summary Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">

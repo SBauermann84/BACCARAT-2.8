@@ -4,8 +4,10 @@ import { GameResult, GameType, ManagementConfig, ManagementMode, RiskProfile, St
 import { dynamicStrategyEngine, getStrategyExplanation } from './dynamicStrategyEngine';
 import { strategyEngine, evaluateBaccaratSequencePattern } from './strategyEngine';
 import { runBacktest, runManagementModesComparison } from './backtestEngine';
+import { runManagementModesComparisonAsync } from './managementComparisonAsync';
 import {
   calculatePayoutRatioForEntry,
+  getDynamicBetAndState,
   getInitialProgressionState,
   updateProgressionState
 } from './progressionEngine';
@@ -713,3 +715,130 @@ test('Incremental mineBaccaratPatterns, shared-snapshot findStrategySignalsSync,
     }
   }
 });
+
+test('runManagementModesComparison handles 20,000 rounds + 75 active strategies fast and matches async wrapper', async () => {
+  const outcomes20k: Array<'P' | 'B' | 'T'> = [];
+  const pattern: Array<'P' | 'B' | 'T'> = ['P', 'P', 'B', 'P', 'B', 'T', 'B', 'B', 'P', 'B'];
+  for (let i = 0; i < 20_000; i++) {
+    outcomes20k.push(pattern[(i + Math.floor(i / 7)) % pattern.length]);
+  }
+  const history20k = makeBaccaratHistoryNewestFirst(outcomes20k);
+
+  const strategies75: Strategy[] = [];
+  for (let i = 0; i < 75; i++) {
+    const seqLen = 2 + (i % 4);
+    const seq: Array<'P' | 'B' | 'T'> = [];
+    for (let k = 0; k < seqLen; k++) {
+      seq.push((i + k) % 2 === 0 ? 'P' : 'B');
+    }
+    strategies75.push({
+      id: `perf_strat_${i}`,
+      name: `Perf Strat ${i}`,
+      gameType: GameType.BACCARAT,
+      isActive: true,
+      isSystem: i < 15,
+      rules: {
+        sequencePattern: seq,
+        predictedEntry: i % 3 === 0 ? 'BANKER' : 'PLAYER'
+      },
+      performance: {
+        winRate: 0,
+        totalEntries: 0,
+        wins: 0,
+        losses: 0,
+        roi: 0,
+        maxDrawdown: 0
+      }
+    });
+  }
+
+  const t0 = Date.now();
+  const syncSummary = runManagementModesComparison(history20k, GameType.BACCARAT, 1000, {
+    strategies: strategies75,
+    sourceMode: 'COMBINED'
+  });
+  const elapsedMs = Date.now() - t0;
+
+  assert.equal(syncSummary.modes.length, 18, 'Should evaluate all 18 management modes');
+  assert.ok(syncSummary.bestOverallMode, 'Should pick a best overall management mode');
+  assert.ok(
+    Array.isArray(syncSummary.strategySummaries) && syncSummary.strategySummaries.length > 0,
+    'Should populate strategySummaries'
+  );
+  assert.ok(elapsedMs < 1500, `20k + 75 strategies comparison should run under 1500ms, took ${elapsedMs}ms`);
+
+  const asyncSummary = await runManagementModesComparisonAsync(
+    history20k.slice(0, 600),
+    GameType.BACCARAT,
+    1000,
+    { strategies: strategies75.slice(0, 20), sourceMode: 'COMBINED' }
+  );
+  const syncSliceSummary = runManagementModesComparison(
+    history20k.slice(0, 600),
+    GameType.BACCARAT,
+    1000,
+    { strategies: strategies75.slice(0, 20), sourceMode: 'COMBINED' }
+  );
+  assert.deepEqual(asyncSummary, syncSliceSummary, 'Async wrapper must produce deep-equal comparison output');
+});
+
+test('getDynamicBetAndState preserves exact progression math across negative/positive/labouchere modes', () => {
+  const outcomes: Array<{ res: 'P' | 'B' | 'T'; isWin?: boolean; profit?: number }> = [
+    { res: 'P', isWin: false, profit: -10 },
+    { res: 'B', isWin: false, profit: -20 },
+    { res: 'T', isWin: undefined, profit: 0 },
+    { res: 'P', isWin: false, profit: -30 },
+    { res: 'B', isWin: true, profit: 50 },
+    { res: 'P', isWin: false, profit: -10 },
+    { res: 'B', isWin: false, profit: -10 }
+  ];
+  // Newest-first order expected by getDynamicBetAndState
+  const historyNewestFirst: GameResult[] = [...outcomes].reverse().map((item, idx) => ({
+    id: `dyn-${idx}`,
+    gameType: GameType.BACCARAT,
+    result: item.res,
+    timestamp: 5_000_000 + (outcomes.length - idx) * 1000,
+    sessionId: 'dyn-test',
+    metadata: {},
+    isWin: item.isWin,
+    profit: item.profit
+  }));
+
+  const modesToVerify = [
+    ManagementMode.MARTINGALE,
+    ManagementMode.FIBONACCI,
+    ManagementMode.PADOVAN,
+    ManagementMode.STAR_2_2,
+    ManagementMode.STAR_2_0,
+    ManagementMode.LABOUCHERE
+  ];
+
+  for (const mode of modesToVerify) {
+    const cfg: ManagementConfig = {
+      mode,
+      profile: RiskProfile.MODERATE,
+      initialBet: 10,
+      levels: 6,
+      gameTarget: GameType.BACCARAT
+    };
+
+    const actual = getDynamicBetAndState(historyNewestFirst, cfg, 1);
+
+    // Reference chronological replay using initialChip = 10
+    let expected = getInitialProgressionState(cfg, 1);
+    if (mode !== ManagementMode.LABOUCHERE && mode !== ManagementMode.KELLY_CRITERION) {
+      expected.currentBetSize = 10;
+    }
+    expected.sequenceBaseBet = 10;
+    for (const item of outcomes) {
+      if (item.isWin === undefined) continue;
+      expected = updateProgressionState(expected, item.isWin, item.profit, cfg, 1, 10);
+    }
+
+    assert.equal(actual.currentBetSize, expected.currentBetSize, `${mode} bet size mismatch`);
+    assert.equal(actual.currentLevel, expected.currentLevel, `${mode} level mismatch`);
+    assert.equal(actual.fibIndex, expected.fibIndex, `${mode} fibIndex mismatch`);
+    assert.deepEqual(actual.labouchereList, expected.labouchereList, `${mode} labouchereList mismatch`);
+  }
+});
+

@@ -64,7 +64,7 @@ interface QuickManagementBarProps {
   gameType: GameType;
 }
 
-export const QuickManagementBar: React.FC<QuickManagementBarProps> = ({
+export const QuickManagementBar: React.FC<QuickManagementBarProps> = React.memo(({
   bankroll,
   updateBankroll,
   management,
@@ -270,4 +270,4 @@ export const QuickManagementBar: React.FC<QuickManagementBarProps> = ({
 
     </div>
   );
-};
+});

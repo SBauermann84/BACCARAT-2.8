@@ -763,4 +763,4 @@ const SignalsPanel: React.FC<SignalsPanelProps> = ({ signals, winRate = 0, strat
   );
 };
 
-export default SignalsPanel;
+export default React.memo(SignalsPanel);

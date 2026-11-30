@@ -17,8 +17,9 @@ export const StorageManager: React.FC = () => {
   const calculateStorageSize = () => {
     try {
       const data = localStorage.getItem('casino-ai-baccarat-storage') || '';
+      const backtestData = localStorage.getItem('casino-ai-backtest-history-v1') || '';
       // UTF-16 character is 2 bytes
-      const bytes = data.length * 2;
+      const bytes = (data.length + backtestData.length) * 2;
       const mb = bytes / (1024 * 1024);
       setSizeMB(Number(mb.toFixed(3)));
     } catch (e) {
@@ -41,9 +42,15 @@ export const StorageManager: React.FC = () => {
         setErrorMsg('Nenhum dado encontrado para exportação.');
         return;
       }
-      
+
+      const parsedStore = JSON.parse(data);
+      const backtestRaw = localStorage.getItem('casino-ai-backtest-history-v1');
+      if (backtestRaw) {
+        parsedStore.backtestHistoryStorage = JSON.parse(backtestRaw);
+      }
+
       // Beautifully formatted JSON
-      const formatted = JSON.stringify(JSON.parse(data), null, 2);
+      const formatted = JSON.stringify(parsedStore, null, 2);
       const blob = new Blob([formatted], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -82,7 +89,13 @@ export const StorageManager: React.FC = () => {
           return;
         }
 
-        safeStorage.setItem('casino-ai-baccarat-storage', JSON.stringify(parsed));
+        const { backtestHistoryStorage, ...storePayload } = parsed;
+        safeStorage.setItem('casino-ai-baccarat-storage', JSON.stringify(storePayload));
+        if (backtestHistoryStorage) {
+          safeStorage.setItem('casino-ai-backtest-history-v1', JSON.stringify(backtestHistoryStorage));
+        } else {
+          safeStorage.removeItem('casino-ai-backtest-history-v1');
+        }
         setIsImported(true);
         setTimeout(() => {
           window.location.reload();
@@ -267,6 +280,7 @@ export const StorageManager: React.FC = () => {
                     try {
                       await masterReset();
                       localStorage.removeItem('casino-ai-baccarat-storage');
+                      localStorage.removeItem('casino-ai-backtest-history-v1');
                       localStorage.removeItem('casino-ai-storage');
                       localStorage.removeItem('casino_patterns');
                       localStorage.removeItem('adaptiveLogs');

@@ -46,40 +46,67 @@ export const safeRoundMoney = (val: number): number => {
   return Math.round(val);
 };
 
-export const generateFibonacciSequence = (length: number): number[] => {
-  const targetLen = Math.max(2, length);
+const PRECOMPUTED_SEQ_LEN = 205;
+
+const buildFibonacciSequence = (targetLen: number): number[] => {
+  const len = Math.max(2, targetLen);
   const seq = [1, 1];
-  for (let i = 2; i < targetLen; i++) {
+  for (let i = 2; i < len; i++) {
     seq.push(seq[i - 1] + seq[i - 2]);
   }
   return seq;
 };
 
-export const generatePadovanSequence = (length: number): number[] => {
-  const targetLen = Math.max(3, length);
+const buildPadovanSequence = (targetLen: number): number[] => {
+  const len = Math.max(3, targetLen);
   const seq = [1, 1, 1];
-  for (let i = 3; i < targetLen; i++) {
+  for (let i = 3; i < len; i++) {
     seq.push(seq[i - 2] + seq[i - 3]);
   }
   return seq;
+};
+
+const buildStar22Sequence = (targetLen: number): number[] => {
+  const len = Math.max(4, targetLen);
+  const seq = [1, 1, 2, 2];
+  for (let i = 4; i < len; i++) {
+    seq.push(seq[i - 2] + seq[i - 3]);
+  }
+  return seq;
+};
+
+const buildStar20Sequence = (targetLen: number): number[] => {
+  const len = Math.max(12, targetLen);
+  const seq = [1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5];
+  for (let i = 12; i < len; i++) {
+    seq.push(seq[i - 2] + seq[i - 3]);
+  }
+  return seq;
+};
+
+const CACHED_FIB_SEQ = buildFibonacciSequence(PRECOMPUTED_SEQ_LEN);
+const CACHED_PADOVAN_SEQ = buildPadovanSequence(PRECOMPUTED_SEQ_LEN);
+const CACHED_STAR22_SEQ = buildStar22Sequence(PRECOMPUTED_SEQ_LEN);
+const CACHED_STAR20_SEQ = buildStar20Sequence(PRECOMPUTED_SEQ_LEN);
+
+export const generateFibonacciSequence = (length: number): number[] => {
+  const targetLen = Math.max(2, length);
+  return targetLen <= CACHED_FIB_SEQ.length ? CACHED_FIB_SEQ.slice(0, targetLen) : buildFibonacciSequence(targetLen);
+};
+
+export const generatePadovanSequence = (length: number): number[] => {
+  const targetLen = Math.max(3, length);
+  return targetLen <= CACHED_PADOVAN_SEQ.length ? CACHED_PADOVAN_SEQ.slice(0, targetLen) : buildPadovanSequence(targetLen);
 };
 
 export const generateStar22Sequence = (length: number): number[] => {
   const targetLen = Math.max(4, length);
-  const seq = [1, 1, 2, 2];
-  for (let i = 4; i < targetLen; i++) {
-    seq.push(seq[i - 2] + seq[i - 3]);
-  }
-  return seq;
+  return targetLen <= CACHED_STAR22_SEQ.length ? CACHED_STAR22_SEQ.slice(0, targetLen) : buildStar22Sequence(targetLen);
 };
 
 export const generateStar20Sequence = (length: number): number[] => {
   const targetLen = Math.max(12, length);
-  const seq = [1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5];
-  for (let i = 12; i < targetLen; i++) {
-    seq.push(seq[i - 2] + seq[i - 3]);
-  }
-  return seq;
+  return targetLen <= CACHED_STAR20_SEQ.length ? CACHED_STAR20_SEQ.slice(0, targetLen) : buildStar20Sequence(targetLen);
 };
 
 export const getProtectionUnitsForConfig = (
@@ -190,11 +217,10 @@ export const calculateCumulativeGaleLoss = (
   }
 
   const levelsCount = clampManagementLevels(config.levels);
-  const seqLen = Math.max(105, levelsCount + 5);
-  const fibSequence = generateFibonacciSequence(seqLen);
-  const padovanSequence = generatePadovanSequence(seqLen);
-  const star22Seq = generateStar22Sequence(seqLen);
-  const star20Seq = generateStar20Sequence(seqLen);
+  const fibSequence = CACHED_FIB_SEQ;
+  const padovanSequence = CACHED_PADOVAN_SEQ;
+  const star22Seq = CACHED_STAR22_SEQ;
+  const star20Seq = CACHED_STAR20_SEQ;
 
   // Positive progressions & Fixed Bet risk 1 unit per losing round
   if (
@@ -415,11 +441,10 @@ export const getManagementLevelSummary = (
     };
   }
 
-  const seqLen = Math.max(105, levelsCount + 5);
-  const fibSequence = generateFibonacciSequence(seqLen);
-  const padovanSequence = generatePadovanSequence(seqLen);
-  const star22Seq = generateStar22Sequence(seqLen);
-  const star20Seq = generateStar20Sequence(seqLen);
+  const fibSequence = CACHED_FIB_SEQ;
+  const padovanSequence = CACHED_PADOVAN_SEQ;
+  const star22Seq = CACHED_STAR22_SEQ;
+  const star20Seq = CACHED_STAR20_SEQ;
 
   let units = 1;
   switch (config.mode) {
@@ -678,11 +703,10 @@ export const updateProgressionState = (
       );
   const initialBet = safeRoundMoney(initialChip * N);
   const levelsCount = clampManagementLevels(config.levels);
-  const seqLen = Math.max(105, levelsCount + 5);
-  const fibSequence = generateFibonacciSequence(seqLen);
-  const padovanSequence = generatePadovanSequence(seqLen);
-  const star22Seq = generateStar22Sequence(seqLen);
-  const star20Seq = generateStar20Sequence(seqLen);
+  const fibSequence = CACHED_FIB_SEQ;
+  const padovanSequence = CACHED_PADOVAN_SEQ;
+  const star22Seq = CACHED_STAR22_SEQ;
+  const star20Seq = CACHED_STAR20_SEQ;
 
   let currentBet = state.currentBetSize;
   let consecutiveWins = state.consecutiveWins;
@@ -708,9 +732,11 @@ export const updateProgressionState = (
       ? config.customLabouchereSequence.map(v => safeRoundMoney(v * baseUnit))
       : [baseUnit, safeRoundMoney(baseUnit * 2), safeRoundMoney(baseUnit * 3)];
 
-  let labouchereList = (state.labouchereList && state.labouchereList.length > 0)
-    ? [...state.labouchereList]
-    : getDefaultLabSequence(sequenceBaseBet);
+  let labouchereList = config.mode === ManagementMode.LABOUCHERE
+    ? ((state.labouchereList && state.labouchereList.length > 0)
+        ? [...state.labouchereList]
+        : getDefaultLabSequence(sequenceBaseBet))
+    : state.labouchereList;
   let cycleProfit = state.cycleProfit !== undefined ? state.cycleProfit : 0;
   let cycleLoss = state.cycleLoss !== undefined ? state.cycleLoss : 0;
   let systemUnits = state.systemUnits !== undefined && state.systemUnits >= 1 ? state.systemUnits : 1;
@@ -1310,10 +1336,9 @@ export const getDynamicBetAndState = (
   }
   state.sequenceBaseBet = initialBet;
 
-  // Chronological order (oldest first)
-  const chronologicalResults = [...history].reverse();
-
-  for (const h of chronologicalResults) {
+  // Chronological order (oldest first) without allocating a reversed copy
+  for (let i = history.length - 1; i >= 0; i--) {
+    const h = history[i];
     let win = h.isWin;
     if (win === undefined && h.profit !== undefined && h.profit < 0) {
       win = false;
@@ -1332,7 +1357,7 @@ export const getDynamicBetAndState = (
       h.profit,
       config,
       positionCount,
-      overrideInitialChip,
+      initialChip,
       targetPayoutRatio
     );
   }
@@ -1428,14 +1453,15 @@ export const calculateStopLossForLossSequence = (
   const chip = baseChip > 0 ? safeRoundMoney(baseChip) : 0.10;
   const N_losses = Math.max(1, Math.min(MAX_MANAGEMENT_LEVELS, Math.floor(lossCount)));
 
-  const seqLen = Math.max(105, N_losses + 5);
-  const fibSequence = generateFibonacciSequence(seqLen);
-  const padovanSequence = generatePadovanSequence(seqLen);
-  const star22Seq = generateStar22Sequence(seqLen);
-  const star20Seq = generateStar20Sequence(seqLen);
-  let labList = (config.customLabouchereSequence && config.customLabouchereSequence.length > 0)
-    ? [...config.customLabouchereSequence]
-    : [1, 2, 3];
+  const fibSequence = CACHED_FIB_SEQ;
+  const padovanSequence = CACHED_PADOVAN_SEQ;
+  const star22Seq = CACHED_STAR22_SEQ;
+  const star20Seq = CACHED_STAR20_SEQ;
+  let labList = config.mode === ManagementMode.LABOUCHERE
+    ? ((config.customLabouchereSequence && config.customLabouchereSequence.length > 0)
+        ? [...config.customLabouchereSequence]
+        : [1, 2, 3])
+    : [];
 
   let kellyBalance = (config as any).initialBalance && (config as any).initialBalance > 0
     ? (config as any).initialBalance

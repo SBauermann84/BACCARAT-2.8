@@ -1138,10 +1138,10 @@ function compileBaccaratStrategy(strategy: Strategy): CompiledBaccaratStrategy |
 function evaluateCompiledBaccaratAt(
   compiled: CompiledBaccaratStrategy,
   outcomes: Array<'P' | 'B' | 'T'>,
-  chrono: GameResult[],
+  outcomeStr: string,
   i: number,
-  tailSubHistory: GameResult[],
-  ngramCounts: Record<string, { P: number; B: number; T: number }>,
+  getVisualSub48: () => GameResult[],
+  ngramCounts: Map<string, { P: number; B: number; T: number }>,
   pDelay: number,
   bDelay: number,
   recentP: number,
@@ -1151,8 +1151,8 @@ function evaluateCompiledBaccaratAt(
   if (compiled.id === 'system-baccarat-historical-base') {
     for (let k = 4; k >= 2; k--) {
       if (i < k) continue;
-      const key = outcomes.slice(i - k, i).join('-');
-      const st = ngramCounts[key];
+      const key = outcomeStr.slice(i - k, i);
+      const st = ngramCounts.get(key);
       if (!st) continue;
       const total = st.P + st.B + st.T;
       if (total < 2) continue;
@@ -1187,7 +1187,7 @@ function evaluateCompiledBaccaratAt(
     if (evalMined) {
       return evalMined(compiled.minedId, i);
     }
-    const trigger = evaluateMinedPatternTrigger(compiled.minedId, tailSubHistory);
+    const trigger = evaluateMinedPatternTrigger(compiled.minedId, getVisualSub48());
     return trigger ? normalizeTargetChar(trigger) : null;
   }
 
@@ -1201,8 +1201,7 @@ function evaluateCompiledBaccaratAt(
   }
 
   if (compiled.baccaratPattern) {
-    const visualSubHistory = i >= 1 ? chrono.slice(Math.max(0, i - 48), i).reverse() : tailSubHistory;
-    const sig = checkBaccaratPattern(compiled.baccaratPattern, visualSubHistory);
+    const sig = checkBaccaratPattern(compiled.baccaratPattern, getVisualSub48());
     return sig ? normalizeTargetChar(sig) : null;
   }
 
@@ -1244,14 +1243,18 @@ function buildComparisonSignalStream(
 
   if (gameType === GameType.BACCARAT) {
     const outcomes = chrono.map(h => normalizeBaccaratOutcome(h.result));
-    const ngramCounts: Record<string, { P: number; B: number; T: number }> = {};
+    const outcomeStr = outcomes.join('');
+    const ngramCounts = new Map<string, { P: number; B: number; T: number }>();
 
     const activeBaccaratStrategies = strategies
       .filter(s => s.gameType === GameType.BACCARAT && s.isActive)
       .map(s => compileBaccaratStrategy(s))
       .filter((c): c is CompiledBaccaratStrategy => c !== null);
 
-    const createdOnly = activeBaccaratStrategies.filter(c => c.isCustom);
+    const hasCustomStrategies = activeBaccaratStrategies.some(c => c.isCustom);
+    const customCount = hasCustomStrategies
+      ? activeBaccaratStrategies.reduce((acc, c) => acc + (c.isCustom ? 1 : 0), 0)
+      : 0;
     const selectedSpecific = sourceMode !== 'COMBINED' && sourceMode !== 'CREATED_STRATEGIES' && sourceMode !== 'AI_ONLY'
       ? activeBaccaratStrategies.find(c => c.id === sourceMode) || null
       : null;
@@ -1290,23 +1293,35 @@ function buildComparisonSignalStream(
       return trig ? normalizeTargetChar(trig) : null;
     };
 
-    const needsTailSubHistory = activeBaccaratStrategies.some(cs => Boolean(cs.baccaratPattern && !cs.minedId && !cs.seq));
+    let cachedVisualStep = -1;
+    let cachedVisual48: GameResult[] = [];
+    let currentLoopStep = 0;
+    const getVisualSub48 = (): GameResult[] => {
+      if (cachedVisualStep !== currentLoopStep) {
+        cachedVisualStep = currentLoopStep;
+        cachedVisual48 = currentLoopStep >= 1
+          ? chrono.slice(Math.max(0, currentLoopStep - 48), currentLoopStep).reverse()
+          : [];
+      }
+      return cachedVisual48;
+    };
 
     for (let i = 0; i < outcomes.length; i++) {
+      currentLoopStep = i;
       const actual = outcomes[i];
-      const tailSubHistory = (needsTailSubHistory && i >= 1)
-        ? chrono.slice(Math.max(0, i - 12), i).reverse()
-        : [];
+      let firstCustomPred: 'P' | 'B' | 'T' | null = null;
+      let firstAnyPred: 'P' | 'B' | 'T' | null = null;
+      let selectedSpecificPred: 'P' | 'B' | 'T' | null = null;
 
-      // Update per-strategy base statistics online (zero lookahead)
+      // Update per-strategy base statistics online (zero lookahead) in a single pass
       if (i >= 2 && activeBaccaratStrategies.length > 0) {
         for (const cs of activeBaccaratStrategies) {
           const pred = evaluateCompiledBaccaratAt(
             cs,
             outcomes,
-            chrono,
+            outcomeStr,
             i,
-            tailSubHistory,
+            getVisualSub48,
             ngramCounts,
             pDelay,
             bDelay,
@@ -1315,6 +1330,10 @@ function buildComparisonSignalStream(
             evalMinedAtStep
           );
           if (pred) {
+            if (firstAnyPred === null) firstAnyPred = pred;
+            if (cs.isCustom && firstCustomPred === null) firstCustomPred = pred;
+            if (selectedSpecific && cs === selectedSpecific) selectedSpecificPred = pred;
+
             if (pred === 'T') {
               const isWin = actual === 'T';
               if (isWin) stratCounters[cs.id].wins++;
@@ -1348,70 +1367,21 @@ function buildComparisonSignalStream(
         let chosenTarget: 'P' | 'B' | 'T' | null = null;
 
         if (selectedSpecific) {
-          chosenTarget = evaluateCompiledBaccaratAt(
-            selectedSpecific,
-            outcomes,
-            chrono,
-            i,
-            tailSubHistory,
-            ngramCounts,
-            pDelay,
-            bDelay,
-            recentP,
-            recentB,
-            evalMinedAtStep
-          );
+          chosenTarget = selectedSpecificPred;
         } else if (sourceMode === 'CREATED_STRATEGIES') {
-          const pool = createdOnly.length > 0 ? createdOnly : activeBaccaratStrategies;
-          for (const cs of pool) {
-            const pred = evaluateCompiledBaccaratAt(
-              cs,
-              outcomes,
-              chrono,
-              i,
-              tailSubHistory,
-              ngramCounts,
-              pDelay,
-              bDelay,
-              recentP,
-              recentB,
-              evalMinedAtStep
-            );
-            if (pred) {
-              chosenTarget = pred;
-              break;
-            }
-          }
+          chosenTarget = hasCustomStrategies ? firstCustomPred : firstAnyPred;
         } else {
           // AI_ONLY or COMBINED
-          if (sourceMode === 'COMBINED' && createdOnly.length > 0) {
-            for (const cs of createdOnly) {
-              const pred = evaluateCompiledBaccaratAt(
-                cs,
-                outcomes,
-                chrono,
-                i,
-                tailSubHistory,
-                ngramCounts,
-                pDelay,
-                bDelay,
-                recentP,
-                recentB,
-                evalMinedAtStep
-              );
-              if (pred) {
-                chosenTarget = pred;
-                break;
-              }
-            }
+          if (sourceMode === 'COMBINED' && hasCustomStrategies) {
+            chosenTarget = firstCustomPred;
           }
 
           if (!chosenTarget) {
             let bestConf = 0;
             for (let len = 6; len >= 2; len--) {
               if (i < len) continue;
-              const key = outcomes.slice(i - len, i).join('-');
-              const stats = ngramCounts[key];
+              const key = outcomeStr.slice(i - len, i);
+              const stats = ngramCounts.get(key);
               if (!stats) continue;
 
               const decisivePB = stats.P + stats.B;
@@ -1438,17 +1408,19 @@ function buildComparisonSignalStream(
             }
 
             if (!chosenTarget) {
-              const recent = outcomes.slice(Math.max(0, i - 12), i);
+              const startR = Math.max(0, i - 12);
+              const recentLen = i - startR;
               let swaps = 0;
               let pHits = 0;
               let bHits = 0;
-              for (let r = 0; r < recent.length; r++) {
-                if (recent[r] === 'P') pHits++;
-                else if (recent[r] === 'B') bHits++;
-                if (r > 0 && recent[r] !== recent[r - 1]) swaps++;
+              for (let r = startR; r < i; r++) {
+                const val = outcomes[r];
+                if (val === 'P') pHits++;
+                else if (val === 'B') bHits++;
+                if (r > startR && val !== outcomes[r - 1]) swaps++;
               }
               const last = outcomes[i - 1];
-              if (swaps >= Math.floor(recent.length * 0.65) && (last === 'P' || last === 'B')) {
+              if (swaps >= Math.floor(recentLen * 0.65) && (last === 'P' || last === 'B')) {
                 chosenTarget = last === 'P' ? 'B' : 'P';
               } else {
                 chosenTarget = pHits > bHits ? 'P' : 'B';
@@ -1483,9 +1455,13 @@ function buildComparisonSignalStream(
       // Update O(1) incremental N-grams and sliding window counters
       for (let len = 2; len <= 6; len++) {
         if (i < len) continue;
-        const key = outcomes.slice(i - len, i).join('-');
-        if (!ngramCounts[key]) ngramCounts[key] = { P: 0, B: 0, T: 0 };
-        ngramCounts[key][actual]++;
+        const key = outcomeStr.slice(i - len, i);
+        let entry = ngramCounts.get(key);
+        if (!entry) {
+          entry = { P: 0, B: 0, T: 0 };
+          ngramCounts.set(key, entry);
+        }
+        entry[actual]++;
       }
 
       pDelay = actual === 'P' ? 0 : pDelay + 1;
@@ -1537,11 +1513,11 @@ function buildComparisonSignalStream(
     const sourceLabel = selectedSpecific
       ? selectedSpecific.name
       : sourceMode === 'CREATED_STRATEGIES'
-        ? (createdOnly.length > 0 ? `Estratégias Criadas (${createdOnly.length})` : 'Estratégias Ativas')
+        ? (customCount > 0 ? `Estratégias Criadas (${customCount})` : 'Estratégias Ativas')
         : sourceMode === 'AI_ONLY'
           ? 'IA Adaptativa (2–6 Rodadas)'
-          : (createdOnly.length > 0
-              ? `Estratégias Criadas (${createdOnly.length}) + IA Adaptativa`
+          : (customCount > 0
+              ? `Estratégias Criadas (${customCount}) + IA Adaptativa`
               : 'IA Adaptativa (2–6 Rodadas)');
 
     return { stream, strategySummaries, strategyStreams: stratStreams, sourceLabel };
@@ -1633,7 +1609,7 @@ function simulateModesForStream(
           profit,
           config,
           1,
-          undefined,
+          initialBet,
           sig.payoutRatio
         );
 

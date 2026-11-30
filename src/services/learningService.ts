@@ -25,6 +25,9 @@ interface PatternTransition {
 const inMemoryPatterns: Record<string, PatternTransition> = {};
 let inMemoryPatternCount = 0;
 let isHydrated = false;
+let lastSyncSignature = '';
+let lastPersistAt = 0;
+let deferredPersistTimer: ReturnType<typeof setTimeout> | null = null;
 const learningStorage = createCoalescedStorage(safeStorage, 500);
 
 // Helper feature extractors for Roulette
@@ -110,8 +113,28 @@ export const learningService = {
   /**
    * Save compact pattern graph to localStorage with safe size budgeting
    */
-  persist() {
+  persist(force: boolean = false) {
+    if (typeof window !== 'undefined' && !force) {
+      const now = Date.now();
+      const elapsed = now - lastPersistAt;
+      if (elapsed < 2000) {
+        if (!deferredPersistTimer) {
+          deferredPersistTimer = setTimeout(() => {
+            deferredPersistTimer = null;
+            this.persist(true);
+          }, Math.max(250, 2000 - elapsed));
+        }
+        return;
+      }
+    }
+
+    if (deferredPersistTimer) {
+      clearTimeout(deferredPersistTimer);
+      deferredPersistTimer = null;
+    }
+
     try {
+      lastPersistAt = Date.now();
       // 1. Prune in-memory pattern graph to keep only top 200 most reliable / frequent patterns
       const entries = Object.entries(inMemoryPatterns);
       if (entries.length === 0) return;
@@ -133,12 +156,8 @@ export const learningService = {
     }
   },
 
-  /**
-   * Record a transition from past sequences to the outcome for all dimensions
-   */
-  recordTransition(gameType: string, dimension: string, sequence: string[], nextOutcome: string) {
-    if (!sequence || sequence.length < 2 || !nextOutcome) return;
-    const seqKey = sequence.join('-');
+  recordTransitionByKey(gameType: string, dimension: string, seqKey: string, nextOutcome: string, nowTs: number = Date.now()) {
+    if (!seqKey || !nextOutcome) return;
     const patternKey = `${gameType}_${dimension}_${seqKey}`;
 
     if (!inMemoryPatterns[patternKey]) {
@@ -158,26 +177,35 @@ export const learningService = {
       inMemoryPatterns[patternKey] = {
         occurrences: 1,
         outcomes: { [nextOutcome]: 1 },
-        lastUpdated: Date.now()
+        lastUpdated: nowTs
       };
       inMemoryPatternCount++;
     } else {
       const node = inMemoryPatterns[patternKey];
       node.occurrences += 1;
       node.outcomes[nextOutcome] = (node.outcomes[nextOutcome] || 0) + 1;
-      node.lastUpdated = Date.now();
+      node.lastUpdated = nowTs;
     }
+  },
+
+  /**
+   * Record a transition from past sequences to the outcome for all dimensions
+   */
+  recordTransition(gameType: string, dimension: string, sequence: string[], nextOutcome: string) {
+    if (!sequence || sequence.length < 2 || !nextOutcome) return;
+    this.recordTransitionByKey(gameType, dimension, sequence.join('-'), nextOutcome);
   },
 
   /**
    * Ingest and index an entire dataset of game results across all dimensions
    */
-  indexResults(results: GameResult[], gameType: GameType) {
+  indexResults(results: GameResult[], gameType: GameType, skipPersist: boolean = false) {
     if (!results || results.length < 3) return;
     this.hydrate();
 
     // Ensure chronological order (oldest to newest)
     const sorted = [...results].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+    const nowTs = Date.now();
 
     if (gameType === GameType.ROULETTE) {
       const featureList: Array<ReturnType<typeof getRouletteFeatures>> = [];
@@ -197,30 +225,44 @@ export const learningService = {
             if (nextItem && !seq.includes('zero') && !seq.includes('d0') && !seq.includes('c0') && !seq.includes('none')) {
               const nextVal = nextItem[dim];
               if (nextVal !== 'zero' && nextVal !== 'd0' && nextVal !== 'c0' && nextVal !== 'none') {
-                this.recordTransition(gameType, dim, seq, nextVal);
+                this.recordTransitionByKey(gameType, dim, seq.join('-'), nextVal, nowTs);
               }
             }
           }
         }
       }
     } else {
-      // Baccarat
+      // Baccarat: zero slice() allocation when generating 2..5 N-gram keys
       const baccOutcomes: string[] = [];
       for (const r of sorted) {
         const f = getBaccaratFeatures(r.result);
         if (f) baccOutcomes.push(f.outcome);
       }
 
-      for (let k = 2; k <= 5; k++) {
-        for (let i = k; i < baccOutcomes.length; i++) {
-          const seq = baccOutcomes.slice(i - k, i);
-          const nextVal = baccOutcomes[i];
-          this.recordTransition(gameType, 'outcome', seq, nextVal);
+      const len = baccOutcomes.length;
+      for (let i = 2; i < len; i++) {
+        const nextVal = baccOutcomes[i];
+        const a = baccOutcomes[i - 2];
+        const b = baccOutcomes[i - 1];
+        this.recordTransitionByKey(gameType, 'outcome', `${a}-${b}`, nextVal, nowTs);
+        if (i >= 3) {
+          const c = baccOutcomes[i - 3];
+          this.recordTransitionByKey(gameType, 'outcome', `${c}-${a}-${b}`, nextVal, nowTs);
+          if (i >= 4) {
+            const d = baccOutcomes[i - 4];
+            this.recordTransitionByKey(gameType, 'outcome', `${d}-${c}-${a}-${b}`, nextVal, nowTs);
+            if (i >= 5) {
+              const e = baccOutcomes[i - 5];
+              this.recordTransitionByKey(gameType, 'outcome', `${e}-${d}-${c}-${a}-${b}`, nextVal, nowTs);
+            }
+          }
         }
       }
     }
 
-    this.persist();
+    if (!skipPersist) {
+      this.persist();
+    }
   },
 
   /**
@@ -233,20 +275,41 @@ export const learningService = {
     backtestHistoryRoulette: GameResult[] = [],
     backtestHistoryBaccarat: GameResult[] = []
   ) {
+    const sig = [
+      historyRoulette.length,
+      historyRoulette[0]?.id || '',
+      historyBaccarat.length,
+      historyBaccarat[0]?.id || '',
+      dailyHistory.length,
+      dailyHistory[0]?.id || '',
+      backtestHistoryRoulette.length,
+      backtestHistoryBaccarat.length,
+      backtestHistoryBaccarat[0]?.id || ''
+    ].join('|');
+
+    if (sig === lastSyncSignature) {
+      return;
+    }
+    lastSyncSignature = sig;
+
     this.hydrate();
 
     // Collect all roulette results
-    const pastRouletteOps = (dailyHistory || [])
-      .filter(record => record.gameType === GameType.ROULETTE)
-      .flatMap(record => record.archivedOperations || []);
+    if (historyRoulette.length > 0 || backtestHistoryRoulette.length > 0) {
+      const pastRouletteOps = (dailyHistory || [])
+        .filter(record => record.gameType === GameType.ROULETTE)
+        .flatMap(record => record.archivedOperations || []);
 
-    const allRoulette = [...pastRouletteOps, ...backtestHistoryRoulette, ...historyRoulette];
-    const uniqueRouletteMap = new Map<string, GameResult>();
-    allRoulette.forEach((r, idx) => {
-      const key = r.id || `${r.timestamp}_${r.result}_${idx}`;
-      uniqueRouletteMap.set(key, r);
-    });
-    this.indexResults(Array.from(uniqueRouletteMap.values()), GameType.ROULETTE);
+      const allRoulette = [...pastRouletteOps, ...backtestHistoryRoulette, ...historyRoulette];
+      if (allRoulette.length >= 3) {
+        const uniqueRouletteMap = new Map<string, GameResult>();
+        allRoulette.forEach((r, idx) => {
+          const key = r.id || `${r.timestamp}_${r.result}_${idx}`;
+          uniqueRouletteMap.set(key, r);
+        });
+        this.indexResults(Array.from(uniqueRouletteMap.values()), GameType.ROULETTE, true);
+      }
+    }
 
     // Collect all baccarat results
     const pastBaccaratOps = (dailyHistory || [])
@@ -254,12 +317,16 @@ export const learningService = {
       .flatMap(record => record.archivedOperations || []);
 
     const allBaccarat = [...pastBaccaratOps, ...backtestHistoryBaccarat.slice(0, 2000), ...historyBaccarat.slice(0, 2000)];
-    const uniqueBaccaratMap = new Map<string, GameResult>();
-    allBaccarat.forEach((r, idx) => {
-      const key = r.id || `${r.timestamp}_${r.result}_${idx}`;
-      uniqueBaccaratMap.set(key, r);
-    });
-    this.indexResults(Array.from(uniqueBaccaratMap.values()).slice(0, 2500), GameType.BACCARAT);
+    if (allBaccarat.length >= 3) {
+      const uniqueBaccaratMap = new Map<string, GameResult>();
+      allBaccarat.forEach((r, idx) => {
+        const key = r.id || `${r.timestamp}_${r.result}_${idx}`;
+        uniqueBaccaratMap.set(key, r);
+      });
+      this.indexResults(Array.from(uniqueBaccaratMap.values()).slice(0, 2500), GameType.BACCARAT, true);
+    }
+
+    this.persist();
   },
 
   /**

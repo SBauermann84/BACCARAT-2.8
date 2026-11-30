@@ -1,4 +1,4 @@
-const CACHE_NAME = 'casino-pattern-ai-v1';
+const CACHE_NAME = 'casino-pattern-ai-v2';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -10,7 +10,6 @@ const STATIC_ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      console.log('[Service Worker] Cache inicial criado. Salvando assets estáticos.');
       return cache.addAll(STATIC_ASSETS);
     }).then(() => self.skipWaiting())
   );
@@ -23,7 +22,6 @@ self.addEventListener('activate', (event) => {
       return Promise.all(
         keys.map((key) => {
           if (key !== CACHE_NAME) {
-            console.log('[Service Worker] Removendo cache antigo:', key);
             return caches.delete(key);
           }
         })
@@ -32,7 +30,7 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Intercept requests for offline capability
+// Intercept requests for offline capability (Network-First so fresh updates apply immediately)
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
@@ -53,7 +51,6 @@ self.addEventListener('fetch', (event) => {
           if (networkResponse && networkResponse.status === 200) {
             const responseToCache = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
-              // Dynamically cache the new index.html under the navigation URL and common fallback paths
               cache.put(req, responseToCache);
               cache.put('/index.html', responseToCache.clone());
               cache.put('/', responseToCache.clone());
@@ -68,42 +65,26 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Asset caching (JS, CSS, images, etc.)
+  // Asset caching (Network-First with offline cache fallback)
   event.respondWith(
-    caches.match(req).then((cachedResponse) => {
-      if (cachedResponse) {
-        // Return from cache immediately, then fetch and update the cache in background
-        fetch(req).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(req, networkResponse);
-            });
-          }
-        }).catch(() => {
-          // Ignore network errors in the background when completely offline
-        });
-
-        return cachedResponse;
-      }
-
-      // If not in cache, fetch from network and cache a clone
-      return fetch(req).then((networkResponse) => {
-        if (!networkResponse || networkResponse.status !== 200) {
-          return networkResponse;
+    fetch(req)
+      .then((networkResponse) => {
+        if (networkResponse && networkResponse.status === 200) {
+          const responseToCache = networkResponse.clone();
+          caches.open(CACHE_NAME).then((cache) => {
+            cache.put(req, responseToCache);
+          });
         }
-
-        const responseToCache = networkResponse.clone();
-        caches.open(CACHE_NAME).then((cache) => {
-          cache.put(req, responseToCache);
-        });
-
         return networkResponse;
-      }).catch((err) => {
-        console.warn('[Service Worker] Falha ao buscar asset não-cacheado offline:', url.pathname);
-        if (url.pathname.endsWith('.html') || url.pathname === '/' || url.pathname === '') {
-          return caches.match('/index.html') || caches.match('/');
-        }
-      });
-    })
+      })
+      .catch(() => {
+        return caches.match(req).then((cachedResponse) => {
+          if (cachedResponse) return cachedResponse;
+          if (url.pathname.endsWith('.html') || url.pathname === '/' || url.pathname === '') {
+            return caches.match('/index.html') || caches.match('/');
+          }
+          return Response.error();
+        });
+      })
   );
 });

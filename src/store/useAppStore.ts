@@ -62,9 +62,99 @@ function syncBaccaratMinedAndAdaptiveStrategies(
 let miningTimeoutBaccarat: NodeJS.Timeout | null = null;
 const coalescedStoreStorage = createCoalescedStorage(safeStorage, 300);
 
-// Memoized cache so 20k backtestHistoryBaccarat is not re-mapped on bankroll/strategy state updates
+const BACKTEST_HISTORY_STORAGE_KEY = 'casino-ai-backtest-history-v1';
+
+// Memoized ref check so 20k backtestHistoryBaccarat never blocks synchronous Zustand partialize()
 let cachedBacktestSourceRef: GameResult[] | null = null;
-let cachedBacktestCompact: Array<[string, number]> = [];
+let pendingBacktestPersistList: GameResult[] | null = null;
+let backtestPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let backtestFlushListenersAttached = false;
+let dailySyncRegistered = false;
+let dailyStatsLoadPromise: Promise<void> | null = null;
+
+function encodeCompactBacktestHistory(list: GameResult[]): string {
+  const capped = (list || []).slice(0, 20000);
+  const chars: string[] = new Array(capped.length);
+  const timestamps: number[] = new Array(capped.length);
+  const fallbackNow = Date.now();
+  for (let i = 0; i < capped.length; i++) {
+    const item = capped[i];
+    const raw = String(item?.result || 'P').toUpperCase();
+    chars[i] = raw === 'B' || raw === 'BANKER' ? 'B' : (raw === 'T' || raw === 'TIE' || raw === 'TIER' ? 'T' : 'P');
+    timestamps[i] = Number(item?.timestamp) || fallbackNow;
+  }
+  return JSON.stringify({ v: 1, o: chars.join(''), t: timestamps });
+}
+
+function flushBacktestHistoryPersist(): void {
+  if (backtestPersistTimer) {
+    clearTimeout(backtestPersistTimer);
+    backtestPersistTimer = null;
+  }
+  if (!pendingBacktestPersistList) return;
+  const listToPersist = pendingBacktestPersistList;
+  pendingBacktestPersistList = null;
+  safeStorage.setItem(BACKTEST_HISTORY_STORAGE_KEY, encodeCompactBacktestHistory(listToPersist));
+}
+
+function ensureBacktestFlushListeners(): void {
+  if (backtestFlushListenersAttached || typeof window === 'undefined') return;
+  backtestFlushListenersAttached = true;
+  window.addEventListener('pagehide', flushBacktestHistoryPersist);
+  window.addEventListener('beforeunload', flushBacktestHistoryPersist);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushBacktestHistoryPersist();
+      }
+    });
+  }
+}
+
+function schedulePersistBacktestHistoryBaccarat(list: GameResult[]): void {
+  pendingBacktestPersistList = list;
+  if (typeof window === 'undefined') {
+    flushBacktestHistoryPersist();
+    return;
+  }
+  ensureBacktestFlushListeners();
+  if (backtestPersistTimer) clearTimeout(backtestPersistTimer);
+  backtestPersistTimer = setTimeout(flushBacktestHistoryPersist, 400);
+}
+
+function loadPersistedBacktestHistoryBaccarat(): GameResult[] | null {
+  try {
+    const raw = safeStorage.getItem(BACKTEST_HISTORY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && typeof parsed.o === 'string') {
+      const outcomes = parsed.o as string;
+      const timestamps: number[] = Array.isArray(parsed.t) ? parsed.t : [];
+      const len = Math.min(20000, outcomes.length);
+      const now = Date.now();
+      const restored: GameResult[] = new Array(len);
+      for (let i = 0; i < len; i++) {
+        const ch = outcomes[i];
+        const ts = Number.isFinite(Number(timestamps[i])) ? Number(timestamps[i]) : now - i * 1000;
+        restored[i] = {
+          id: `bt-${i}-${ts}`,
+          gameType: GameType.BACCARAT,
+          result: ch === 'B' ? 'B' : ch === 'T' ? 'T' : 'P',
+          timestamp: ts,
+          sessionId: 'persisted-backtest',
+          metadata: {}
+        } as GameResult;
+      }
+      return restored;
+    }
+    if (Array.isArray(parsed)) {
+      return parsed.slice(0, 20000);
+    }
+  } catch {
+    // Ignore parse error and fall back to legacy store key
+  }
+  return null;
+}
 
 function normalizeBaccaratChar(raw: any): 'P' | 'B' | 'T' {
   const s = String(raw || '').toUpperCase().trim();
@@ -1164,27 +1254,44 @@ export const useAppStore = create<AppState>()(
       }),
 
       loadDailyStats: async () => {
-        dailyStatsService.registerSyncCallback((records) => {
-          set({ dailyHistory: records });
-          const s = get();
-          learningService.syncAllHistoricalData(
-            [],
-            s.historyBaccarat,
-            records,
-            [],
-            s.backtestHistoryBaccarat
-          );
-        });
-        const records = await dailyStatsService.getAllDailyStats();
-        set({ dailyHistory: records });
-        const s = get();
-        learningService.syncAllHistoricalData(
-          [],
-          s.historyBaccarat,
-          records,
-          [],
-          s.backtestHistoryBaccarat
-        );
+        if (!dailySyncRegistered) {
+          dailySyncRegistered = true;
+          dailyStatsService.registerSyncCallback((records) => {
+            set({ dailyHistory: records });
+            setTimeout(() => {
+              const s = get();
+              learningService.syncAllHistoricalData(
+                [],
+                s.historyBaccarat,
+                records,
+                [],
+                s.backtestHistoryBaccarat
+              );
+            }, 50);
+          });
+        }
+        if (dailyStatsLoadPromise) {
+          return dailyStatsLoadPromise;
+        }
+        dailyStatsLoadPromise = (async () => {
+          try {
+            const records = await dailyStatsService.getAllDailyStats();
+            set({ dailyHistory: records });
+            setTimeout(() => {
+              const s = get();
+              learningService.syncAllHistoricalData(
+                [],
+                s.historyBaccarat,
+                records,
+                [],
+                s.backtestHistoryBaccarat
+              );
+            }, 50);
+          } finally {
+            dailyStatsLoadPromise = null;
+          }
+        })();
+        return dailyStatsLoadPromise;
       },
 
       saveDailyStatsRecord: async (record) => {
@@ -1306,6 +1413,14 @@ export const useAppStore = create<AppState>()(
       masterReset: async () => {
         await dailyStatsService.clearAllDailyStats();
 
+        if (backtestPersistTimer) {
+          clearTimeout(backtestPersistTimer);
+          backtestPersistTimer = null;
+        }
+        pendingBacktestPersistList = null;
+        cachedBacktestSourceRef = null;
+        safeStorage.removeItem(BACKTEST_HISTORY_STORAGE_KEY);
+
         localStorage.removeItem('casino_patterns');
         localStorage.removeItem('adaptiveLogs');
         localStorage.removeItem('casino_opt_records_v1');
@@ -1351,13 +1466,7 @@ export const useAppStore = create<AppState>()(
       partialize: (state: any) => {
         if (cachedBacktestSourceRef !== state.backtestHistoryBaccarat) {
           cachedBacktestSourceRef = state.backtestHistoryBaccarat;
-          cachedBacktestCompact = (state.backtestHistoryBaccarat || [])
-            .slice(0, 20000)
-            .map((item: any) => {
-              const raw = String(item?.result || 'P').toUpperCase();
-              const resChar = raw === 'B' || raw === 'BANKER' ? 'B' : (raw === 'T' || raw === 'TIE' || raw === 'TIER' ? 'T' : 'P');
-              return [resChar, Number(item?.timestamp) || Date.now()];
-            });
+          schedulePersistBacktestHistoryBaccarat(state.backtestHistoryBaccarat || []);
         }
 
         return {
@@ -1370,7 +1479,6 @@ export const useAppStore = create<AppState>()(
           settings: state.settings,
           activeOperationalDateBaccarat: state.activeOperationalDateBaccarat,
           historyBaccarat: (state.historyBaccarat || []).slice(0, 300),
-          backtestHistoryBaccaratCompact: cachedBacktestCompact,
           dailyHistory: (state.dailyHistory || []).slice(0, 30).map((rec: any) => ({
             ...rec,
             archivedOperations: (rec.archivedOperations || []).slice(0, 50)
@@ -1418,7 +1526,10 @@ export const useAppStore = create<AppState>()(
 
         const historyBaccarat = persistedState.historyBaccarat || currentState.historyBaccarat || [];
         let backtestHistoryBaccarat: GameResult[] = [];
-        if (Array.isArray(persistedState.backtestHistoryBaccaratCompact)) {
+        const dedicatedBacktest = loadPersistedBacktestHistoryBaccarat();
+        if (dedicatedBacktest !== null) {
+          backtestHistoryBaccarat = dedicatedBacktest;
+        } else if (Array.isArray(persistedState.backtestHistoryBaccaratCompact)) {
           backtestHistoryBaccarat = persistedState.backtestHistoryBaccaratCompact
             .slice(0, 20000)
             .map((entry: any, idx: number) => {
@@ -1438,6 +1549,7 @@ export const useAppStore = create<AppState>()(
         } else if (historyBaccarat.length > 0) {
           backtestHistoryBaccarat = historyBaccarat.slice(0, 20000);
         }
+        cachedBacktestSourceRef = backtestHistoryBaccarat;
 
         const dailyHistory = persistedState.dailyHistory || currentState.dailyHistory || [];
 

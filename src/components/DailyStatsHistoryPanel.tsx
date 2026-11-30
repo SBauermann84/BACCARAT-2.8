@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
 import { GameType } from '../types';
 import { DailyStatsRecord } from '../services/dailyStatsService';
@@ -12,16 +13,23 @@ export const DailyStatsHistoryPanel: React.FC = () => {
     dailyHistory, 
     loadDailyStats, 
     closeOperationalDay, 
-    activeOperationalDateRoulette,
-    activeOperationalDateBaccarat,
-    historyRoulette,
     historyBaccarat,
-    bankrollRoulette,
     bankrollBaccarat,
     saveDailyStatsRecord,
     deleteDailyStatsRecord,
     clearDailyHistory
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((state) => ({
+      dailyHistory: state.dailyHistory,
+      loadDailyStats: state.loadDailyStats,
+      closeOperationalDay: state.closeOperationalDay,
+      historyBaccarat: state.historyBaccarat,
+      bankrollBaccarat: state.bankrollBaccarat,
+      saveDailyStatsRecord: state.saveDailyStatsRecord,
+      deleteDailyStatsRecord: state.deleteDailyStatsRecord,
+      clearDailyHistory: state.clearDailyHistory
+    }))
+  );
 
   const [selectedGameTypeFilter, setSelectedGameTypeFilter] = useState<'all' | GameType>(GameType.BACCARAT);
   const [selectedPeriod, setSelectedPeriod] = useState<'today' | 'week' | 'month' | 'all' | 'custom'>('all');
@@ -39,8 +47,10 @@ export const DailyStatsHistoryPanel: React.FC = () => {
   const [resetConfirmText, setResetConfirmText] = useState('');
 
   useEffect(() => {
-    loadDailyStats();
-  }, []);
+    if (dailyHistory.length === 0) {
+      loadDailyStats();
+    }
+  }, [dailyHistory.length, loadDailyStats]);
 
   const handleManualCloseDay = async () => {
     await closeOperationalDay(closingGameType, closingNotes);

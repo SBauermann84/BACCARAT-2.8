@@ -1,4 +1,5 @@
 import React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from './store/useAppStore';
 import { GameType, ManagementMode, RiskProfile, GameResult, Strategy, AdaptiveSensitivity } from './types';
 import { useTranslation } from './locales/translations';
@@ -9,7 +10,7 @@ import SignalsPanel from './components/SignalsPanel';
 import { ManagementPanel } from './components/ManagementPanel';
 import { findMostProbableEntry, checkWin } from './engines/statsEngine';
 import { calculateScore, generateSignal } from './engines/scoreEngine';
-import { getDynamicBetAndState, calculateProportionalCoverage, getInitialProgressionState, updateProgressionState, generateFibonacciSequence, generatePadovanSequence, generateStar22Sequence, generateStar20Sequence, clampManagementLevels, safeRoundMoney, getOverrideChipForSignal, calculatePayoutRatioForEntry, getPositionCountForSignal, getProtectionUnitsForConfig, getManagementLevelSummary } from './engines/progressionEngine';
+import { getDynamicBetAndState, calculateProportionalCoverage, getInitialProgressionState, updateProgressionState, generateFibonacciSequence, generatePadovanSequence, generateStar22Sequence, generateStar20Sequence, clampManagementLevels, safeRoundMoney, getOverrideChipForSignal, calculatePayoutRatioForEntry, getPositionCountForSignal, getProtectionUnitsForConfig, getManagementLevelSummary, ProgressionState } from './engines/progressionEngine';
 import { learningService } from './services/learningService';
 import { strategyEngine } from './engines/strategyEngine';
 import { getEnrichedRules } from './lib/rulesEnricher';
@@ -28,7 +29,8 @@ import { getInitialMinedBaccaratStrategies } from './engines/baccaratPatternMini
 import { safeStorage } from './utils/safeStorage';
 
 import { Activity, Clock, Trash2, History as HistoryIcon, CheckCircle2, ShieldCheck, Plus, Minus, Settings, Edit3, BookOpen, TrendingUp, Calculator, Target, DollarSign, Percent, Scale, Sparkles, Award, ShieldAlert, Download, Trophy, AlertTriangle, RotateCcw, RefreshCw, Search, Filter, Grid, List, Cpu, Layers, Zap, Check, Flame, PauseCircle, PlayCircle, ChevronRight, Compass, BarChart3, FlaskConical } from 'lucide-react';
-import { runBacktest, runBacktestAsync, getStrategyPositionCount, runManagementModesComparison, StrategyBaseSummary } from './engines/backtestEngine';
+import { runBacktest, runBacktestAsync, getStrategyPositionCount, StrategyBaseSummary } from './engines/backtestEngine';
+import { runManagementModesComparisonAsync } from './engines/managementComparisonAsync';
 import { MotionConfig } from 'motion/react';
 import StrategyEditor from './components/StrategyEditor';
 import { NotificationAlerts, AlertsHistoryPanel, BacktestAlert } from './components/NotificationAlerts';
@@ -141,9 +143,43 @@ export default function App() {
     seedGameHistory,
     setBacktestLimit,
     masterReset,
-    dailyHistory,
     loadDailyStats
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((state) => ({
+      gameType: state.gameType,
+      setGameType: state.setGameType,
+      history: state.history,
+      addResult: state.addResult,
+      bankroll: state.bankroll,
+      settings: state.settings,
+      updateSettings: state.updateSettings,
+      removeLastResult: state.removeLastResult,
+      resetSession: state.resetSession,
+      strategiesRoulette: state.strategiesRoulette,
+      strategiesBaccarat: state.strategiesBaccarat,
+      toggleStrategy: state.toggleStrategy,
+      deleteStrategy: state.deleteStrategy,
+      purgeUnderperformingStrategies: state.purgeUnderperformingStrategies,
+      deleteAllCustomStrategies: state.deleteAllCustomStrategies,
+      addStrategy: state.addStrategy,
+      updateStrategy: state.updateStrategy,
+      updateBankroll: state.updateBankroll,
+      editingStrategyId: state.editingStrategyId,
+      setEditingStrategyId: state.setEditingStrategyId,
+      historyRoulette: state.historyRoulette,
+      historyBaccarat: state.historyBaccarat,
+      backtestHistoryRoulette: state.backtestHistoryRoulette,
+      backtestHistoryBaccarat: state.backtestHistoryBaccarat,
+      resetHistory: state.resetHistory,
+      resetBacktestHistory: state.resetBacktestHistory,
+      seedHistory: state.seedHistory,
+      seedBulkHistory: state.seedBulkHistory,
+      seedGameHistory: state.seedGameHistory,
+      setBacktestLimit: state.setBacktestLimit,
+      masterReset: state.masterReset,
+      loadDailyStats: state.loadDailyStats
+    }))
+  );
 
   React.useEffect(() => {
     loadDailyStats();
@@ -735,6 +771,11 @@ export default function App() {
   const [strategySearchQuery, setStrategySearchQuery] = React.useState<string>('');
   const [strategyStatusFilter, setStrategyStatusFilter] = React.useState<'all' | 'active' | 'paused' | 'signal'>('all');
   const [strategyViewMode, setStrategyViewMode] = React.useState<'grid' | 'dense'>('grid');
+  const [visibleStrategiesCount, setVisibleStrategiesCount] = React.useState<number>(24);
+
+  React.useEffect(() => {
+    setVisibleStrategiesCount(24);
+  }, [strategyCategoryTab, strategyStatusFilter, strategySearchQuery, activeTab]);
 
   React.useEffect(() => {
     if (adaptiveLogs && adaptiveLogs.length > 0) {
@@ -879,27 +920,51 @@ export default function App() {
   const [baccaratMCProgress, setBaccaratMCProgress] = React.useState(0);
   const [baccaratMCResults, setBaccaratMCResults] = React.useState<any>(null);
 
-  // Lazily evaluate full-sample ROI + best management mode only when viewing the Estratégias tab
-  const strategySummaryById = React.useMemo(() => {
-    const map = new Map<string, StrategyBaseSummary>();
-    if (activeTab !== 'strategies') return map;
+  // Lazily evaluate full-sample ROI + best management mode asynchronously via Web Worker only when viewing Estratégias tab
+  const [strategySummaryById, setStrategySummaryById] = React.useState<Map<string, StrategyBaseSummary>>(() => new Map());
+
+  React.useEffect(() => {
+    if (activeTab !== 'strategies') return;
     const sourceHist = (backtestHistoryBaccarat && backtestHistoryBaccarat.length >= 6)
       ? backtestHistoryBaccarat
       : historyBaccarat;
-    if (!sourceHist || sourceHist.length < 6) return map;
+    if (!sourceHist || sourceHist.length < 6) {
+      setStrategySummaryById(new Map());
+      return;
+    }
+
+    const controller = new AbortController();
     const baccaratStrats = ((strategiesBaccarat && strategiesBaccarat.length > 0 ? strategiesBaccarat : strategies) || [])
       .filter(s => s.gameType === GameType.BACCARAT)
       .map(s => ({ ...s, isActive: true }));
-    const comp = runManagementModesComparison(
-      sourceHist.slice(0, 1500),
-      GameType.BACCARAT,
-      bankroll.initialBalance || 1000,
-      { strategies: baccaratStrats, sourceMode: 'AI_ONLY' }
-    );
-    for (const s of comp.strategySummaries) {
-      map.set(s.id, s);
-    }
-    return map;
+
+    const timer = setTimeout(() => {
+      runManagementModesComparisonAsync(
+        sourceHist.slice(0, 1500),
+        GameType.BACCARAT,
+        bankroll.initialBalance || 1000,
+        { strategies: baccaratStrats, sourceMode: 'AI_ONLY' },
+        controller.signal
+      )
+        .then((comp) => {
+          if (controller.signal.aborted) return;
+          const map = new Map<string, StrategyBaseSummary>();
+          for (const s of comp.strategySummaries) {
+            map.set(s.id, s);
+          }
+          React.startTransition(() => {
+            setStrategySummaryById(map);
+          });
+        })
+        .catch(() => {
+          // Ignore aborted runs
+        });
+    }, 20);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [activeTab, backtestHistoryBaccarat, historyBaccarat, strategiesBaccarat, strategies, bankroll.initialBalance]);
 
   // Synchronous memoized performance mapper (eliminates redundant second render cycle on every click)
@@ -1244,7 +1309,8 @@ export default function App() {
     hist: GameResult[],
     mgmt: any,
     sig: any,
-    mode: BaccaratManualTarget
+    mode: BaccaratManualTarget,
+    precomputedBaseState?: ProgressionState
   ): 'PLAYER' | 'BANKER' | 'TIE' | null => {
     if (mode === 'RECORD_ONLY') return null;
     if (mode === 'PLAYER' || mode === 'BANKER' || mode === 'TIE') return mode;
@@ -1252,7 +1318,7 @@ export default function App() {
     const sigTarget = normalizeBaccaratEntryTarget(sig?.entry);
     if (sigTarget) return sigTarget;
 
-    const baseState = getDynamicBetAndState(hist, mgmt, 1, getOverrideChipForSignal(sig, mgmt));
+    const baseState = precomputedBaseState || getDynamicBetAndState(hist, mgmt, 1, getOverrideChipForSignal(sig, mgmt));
     if (isActiveProgressionCycle(baseState)) {
       for (const h of hist) {
         const metaTarget = normalizeBaccaratEntryTarget(h?.metadata?.betTarget);
@@ -1264,9 +1330,17 @@ export default function App() {
     return null;
   }, []);
 
+  const baseProgressionState = React.useMemo(() => {
+    const activeSig = activeSignals[0];
+    if (manualBaccaratTarget !== 'AUTO' || normalizeBaccaratEntryTarget(activeSig?.entry)) {
+      return undefined;
+    }
+    return getDynamicBetAndState(filteredHistory, bankroll.management, 1, getOverrideChipForSignal(activeSig, bankroll.management));
+  }, [filteredHistory, bankroll.management, activeSignals, manualBaccaratTarget]);
+
   const effectiveBaccaratTarget = React.useMemo(() => {
-    return resolveEffectiveBaccaratTarget(filteredHistory, bankroll.management, activeSignals[0], manualBaccaratTarget);
-  }, [filteredHistory, bankroll.management, activeSignals, manualBaccaratTarget, resolveEffectiveBaccaratTarget]);
+    return resolveEffectiveBaccaratTarget(filteredHistory, bankroll.management, activeSignals[0], manualBaccaratTarget, baseProgressionState);
+  }, [filteredHistory, bankroll.management, activeSignals, manualBaccaratTarget, resolveEffectiveBaccaratTarget, baseProgressionState]);
 
   const nextBetState = React.useMemo(() => {
     const activeSig = activeSignals[0];
@@ -1274,8 +1348,11 @@ export default function App() {
     const overrideChip = getOverrideChipForSignal(activeSig, bankroll.management);
     const entryForPayout = effectiveBaccaratTarget || activeSig?.entry;
     const targetPayoutRatio = entryForPayout ? calculatePayoutRatioForEntry(entryForPayout, activeSig) : undefined;
+    if (baseProgressionState && positions === 1 && targetPayoutRatio === undefined) {
+      return baseProgressionState;
+    }
     return getDynamicBetAndState(filteredHistory, bankroll.management, positions, overrideChip, targetPayoutRatio);
-  }, [filteredHistory, bankroll.management, activeSignals, currentGameType, effectiveBaccaratTarget]);
+  }, [filteredHistory, bankroll.management, activeSignals, currentGameType, effectiveBaccaratTarget, baseProgressionState]);
 
   const derivedStats = React.useMemo(() => {
     const initialBalance = bankroll.initialBalance || 1000;
@@ -2105,11 +2182,13 @@ export default function App() {
     
     // Use the first active signal (highest confidence) from the active strategies
     const activeSignal = activeSignals[0];
+    const canReuseRenderState = freshHistory === filteredHistory && freshBankroll.management === bankroll.management;
     const effectiveTarget = resolveEffectiveBaccaratTarget(
       freshHistory,
       freshBankroll.management,
       activeSignal,
-      manualBaccaratTarget
+      manualBaccaratTarget,
+      canReuseRenderState ? baseProgressionState : undefined
     );
     const isUsingAutoSignalStrategy = Boolean(activeSignal && manualBaccaratTarget === 'AUTO');
     
@@ -2119,7 +2198,10 @@ export default function App() {
     const overrideChip = getOverrideChipForSignal(isUsingAutoSignalStrategy ? activeSignal : undefined, freshBankroll.management);
     const entryForCalc = effectiveTarget || (isUsingAutoSignalStrategy ? activeSignal?.entry : undefined);
     const targetPayoutRatio = entryForCalc ? calculatePayoutRatioForEntry(entryForCalc, isUsingAutoSignalStrategy ? activeSignal : undefined) : undefined;
-    const { currentBetSize } = getDynamicBetAndState(freshHistory, freshBankroll.management, positionCount, overrideChip, targetPayoutRatio);
+    const canReuseNextBet = canReuseRenderState && effectiveTarget === effectiveBaccaratTarget && (manualBaccaratTarget !== 'RECORD_ONLY' || !activeSignal);
+    const { currentBetSize } = canReuseNextBet
+      ? nextBetState
+      : getDynamicBetAndState(freshHistory, freshBankroll.management, positionCount, overrideChip, targetPayoutRatio);
     const betSize = currentBetSize;
 
     let isWin: boolean | undefined = undefined;
@@ -2314,7 +2396,6 @@ export default function App() {
 
       const strategyBulkUpdates: Array<{ id: string; update: Partial<Strategy> }> = [];
       let chunkIdx = 0;
-      const CHUNK_SIZE = 6;
 
       const finalizeCalibration = () => {
         if (calibrationRunTokenRef.current !== runToken) return;
@@ -2363,9 +2444,9 @@ export default function App() {
 
       const processChunk = () => {
         if (calibrationRunTokenRef.current !== runToken) return;
-        const end = Math.min(chunkIdx + CHUNK_SIZE, stratsToBacktest.length);
-        for (; chunkIdx < end; chunkIdx++) {
-          const strat = stratsToBacktest[chunkIdx];
+        const sliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        while (chunkIdx < stratsToBacktest.length) {
+          const strat = stratsToBacktest[chunkIdx++];
           const perf = runBacktest(liveCalibrationHistory, strat, customManagement, freshBankroll.stopWin, freshBankroll.stopLoss);
           const nextTotalEntries = perf.wins + perf.losses;
           const prevTotalEntries = strat.performance?.totalEntries || 0;
@@ -2386,6 +2467,8 @@ export default function App() {
               }
             }
           });
+          const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - sliceStart;
+          if (elapsed >= 8) break;
         }
 
         if (chunkIdx < stratsToBacktest.length) {
@@ -2402,7 +2485,7 @@ export default function App() {
       } else {
         finalizeCalibration();
       }
-    }, 280);
+    }, 400);
 
     // Check if maxDailyRounds is reached after adding the result
     const latestStoreState = useAppStore.getState();
@@ -2612,6 +2695,7 @@ export default function App() {
                 manualTarget={manualBaccaratTarget}
                 onManualTargetChange={setManualBaccaratTarget}
                 effectiveTarget={effectiveBaccaratTarget}
+                externalProgressionState={nextBetState}
                 isRecoveryContinuation={
                   manualBaccaratTarget === 'AUTO' &&
                   !activeSignals[0] &&
@@ -2820,10 +2904,11 @@ export default function App() {
               return b.roi - a.roi;
             });
 
+          const activeSignalStrategyIds = new Set(activeSignals.map(s => s.strategyId));
           const totalCount = filteredEvaluatedStrategies.length;
           const activeCount = filteredEvaluatedStrategies.filter(i => i.strat.isActive).length;
           const pausedCount = filteredEvaluatedStrategies.filter(i => !i.strat.isActive).length;
-          const withSignalCount = filteredEvaluatedStrategies.filter(i => activeSignals.some(s => s.strategyId === i.strat.id)).length;
+          const withSignalCount = filteredEvaluatedStrategies.filter(i => activeSignalStrategyIds.has(i.strat.id)).length;
           const testedEvaluatedStrategies = filteredEvaluatedStrategies.filter(i => i.totalEntries > 0);
           const avgWinRate = testedEvaluatedStrategies.length > 0
             ? (testedEvaluatedStrategies.reduce((acc, curr) => acc + curr.winRate, 0) / testedEvaluatedStrategies.length).toFixed(1)
@@ -2843,7 +2928,7 @@ export default function App() {
           } else if (strategyStatusFilter === 'paused') {
             statusFilteredList = currentCategoryList.filter(i => !i.strat.isActive);
           } else if (strategyStatusFilter === 'signal') {
-            statusFilteredList = currentCategoryList.filter(i => activeSignals.some(s => s.strategyId === i.strat.id));
+            statusFilteredList = currentCategoryList.filter(i => activeSignalStrategyIds.has(i.strat.id));
           }
 
           // Apply Search Query Filter
@@ -2856,6 +2941,7 @@ export default function App() {
               item.strat.gameType.toLowerCase().includes(q)
             );
           });
+          const visibleDisplayList = finalDisplayList.slice(0, visibleStrategiesCount);
 
           const getStrategyRulesSummary = (strat: any) => {
             const rules: { icon: any; label: string; value: string; status: 'active' | 'pending' | 'info' }[] = [];
@@ -3711,10 +3797,10 @@ export default function App() {
                  ) : strategyViewMode === 'dense' ? (
                    /* DENSE LIST VIEW MODE */
                    <div className="bg-[#111111] border border-white/10 rounded-2xl overflow-hidden divide-y divide-white/5">
-                     {finalDisplayList.map((item) => {
+                     {visibleDisplayList.map((item) => {
                        const isElite = item.winRate >= minStrategyWinRate;
                        const isAdaptive = item.strat.id.startsWith('adaptive-');
-                       const hasSignal = activeSignals.some(s => s.strategyId === item.strat.id);
+                       const hasSignal = activeSignalStrategyIds.has(item.strat.id);
                        const isSelectedExplanation = selectedStrategyIdForExplanation === item.strat.id;
                        const ruleSummary = getStrategyRulesSummary(item.strat);
 
@@ -3901,11 +3987,10 @@ export default function App() {
                  ) : (
                    /* STANDARD GRID VIEW MODE */
                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-                      {finalDisplayList.map((item) => {
+                      {visibleDisplayList.map((item) => {
                         const isElite = item.winRate >= minStrategyWinRate;
                         const isAdaptive = item.strat.id.startsWith('adaptive-');
-                        const hasSignal = activeSignals.some(s => s.strategyId === item.strat.id);
-                        const explanation = getStrategyExplanation(item.strat);
+                        const hasSignal = activeSignalStrategyIds.has(item.strat.id);
                         const isSelectedExplanation = selectedStrategyIdForExplanation === item.strat.id;
                         const rulesSummary = getStrategyRulesSummary(item.strat);
 
@@ -4085,69 +4170,84 @@ export default function App() {
                             </div>
 
                             {/* EXPANDABLE INTERACTIVE RAIO-X / EXPLANATION CARD */}
-                            {isSelectedExplanation && (
-                              <div className="p-5 rounded-2xl bg-black/80 border border-[#c6a34f]/40 space-y-4 animate-in slide-in-from-top-2 duration-300">
-                                <div className="flex items-center gap-2 border-b border-white/10 pb-2">
-                                  <BookOpen size={13} className="text-[#c6a34f]" />
-                                  <span className="text-[10px] uppercase tracking-widest text-[#c6a34f] font-black font-mono">
-                                    Raio-X de Padrões Probabilísticos do Motor IA
-                                  </span>
-                                </div>
-                                
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-5 text-stone-250 text-[11px] leading-relaxed">
-                                  <div className="space-y-3.5">
-                                    <div>
-                                      <strong className="text-white text-[10px] uppercase tracking-wider block mb-1">🎯 Objetivo Técnico:</strong>
-                                      <p className="font-medium text-stone-300">{explanation.objective}</p>
-                                    </div>
-                                    <div>
-                                      <strong className="text-white text-[10px] uppercase tracking-wider block mb-1">⚙️ Funcionamento na Prática:</strong>
-                                      <p className="text-stone-400 font-medium">{explanation.howItWorks}</p>
-                                    </div>
+                            {isSelectedExplanation && (() => {
+                              const explanation = getStrategyExplanation(item.strat);
+                              return (
+                                <div className="p-5 rounded-2xl bg-black/80 border border-[#c6a34f]/40 space-y-4 animate-in slide-in-from-top-2 duration-300">
+                                  <div className="flex items-center gap-2 border-b border-white/10 pb-2">
+                                    <BookOpen size={13} className="text-[#c6a34f]" />
+                                    <span className="text-[10px] uppercase tracking-widest text-[#c6a34f] font-black font-mono">
+                                      Raio-X de Padrões Probabilísticos do Motor IA
+                                    </span>
                                   </div>
-
-                                  <div className="space-y-3.5">
-                                    <div>
-                                      <strong className="text-white text-[10px] uppercase tracking-wider block mb-1">📊 Padrões Analisados para Entrada:</strong>
-                                      <div className="space-y-1.5 mt-1.5">
-                                        {explanation.patternsAnalyzed.map((pattern, pIdx) => (
-                                          <div key={pIdx} className="flex gap-2 items-start bg-white/5 p-2 rounded-xl border border-white/5 font-medium">
-                                            <span className="text-[#c6a34f] font-black">●</span>
-                                            <span>{pattern}</span>
-                                          </div>
-                                        ))}
+                                  
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5 text-stone-250 text-[11px] leading-relaxed">
+                                    <div className="space-y-3.5">
+                                      <div>
+                                        <strong className="text-white text-[10px] uppercase tracking-wider block mb-1">🎯 Objetivo Técnico:</strong>
+                                        <p className="font-medium text-stone-300">{explanation.objective}</p>
+                                      </div>
+                                      <div>
+                                        <strong className="text-white text-[10px] uppercase tracking-wider block mb-1">⚙️ Funcionamento na Prática:</strong>
+                                        <p className="text-stone-400 font-medium">{explanation.howItWorks}</p>
                                       </div>
                                     </div>
-                                    <div className="pt-2 border-t border-white/5">
-                                      <strong className="text-[#c6a34f] text-[10px] uppercase tracking-wider block mb-1">💡 Dica de Entrada de Alta Margem:</strong>
-                                      <p className="italic text-stone-400 font-medium">{explanation.tips}</p>
-                                    </div>
-                                  </div>
 
-                                  {/* NOVO: Como fazer as Apostas / Entrada */}
-                                  <div className="md:col-span-2 pt-3.5 border-t border-white/10 space-y-2.5">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <strong className="text-[#c6a34f] text-[10px] uppercase tracking-wider block">💸 Posições / Apostas (Entrada):</strong>
-                                      <div className="flex flex-wrap gap-1.5 mt-0.5">
-                                        {(explanation.betSpots || []).map((spot, sIdx) => (
-                                          <span key={sIdx} className="px-2 py-0.5 rounded-md bg-[#c6a34f]/15 text-[#c6a34f] border border-[#c6a34f]/25 text-[9px] font-mono font-bold">
-                                            {spot}
-                                          </span>
-                                        ))}
+                                    <div className="space-y-3.5">
+                                      <div>
+                                        <strong className="text-white text-[10px] uppercase tracking-wider block mb-1">📊 Padrões Analisados para Entrada:</strong>
+                                        <div className="space-y-1.5 mt-1.5">
+                                          {explanation.patternsAnalyzed.map((pattern, pIdx) => (
+                                            <div key={pIdx} className="flex gap-2 items-start bg-white/5 p-2 rounded-xl border border-white/5 font-medium">
+                                              <span className="text-[#c6a34f] font-black">●</span>
+                                              <span>{pattern}</span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                      <div className="pt-2 border-t border-white/5">
+                                        <strong className="text-[#c6a34f] text-[10px] uppercase tracking-wider block mb-1">💡 Dica de Entrada de Alta Margem:</strong>
+                                        <p className="italic text-stone-400 font-medium">{explanation.tips}</p>
                                       </div>
                                     </div>
-                                    <p className="text-stone-200 font-semibold bg-white/5 p-3 rounded-xl border border-white/5 leading-relaxed text-[11.5px]">
-                                      {explanation.entryInstructions}
-                                    </p>
+
+                                    {/* NOVO: Como fazer as Apostas / Entrada */}
+                                    <div className="md:col-span-2 pt-3.5 border-t border-white/10 space-y-2.5">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <strong className="text-[#c6a34f] text-[10px] uppercase tracking-wider block">💸 Posições / Apostas (Entrada):</strong>
+                                        <div className="flex flex-wrap gap-1.5 mt-0.5">
+                                          {(explanation.betSpots || []).map((spot, sIdx) => (
+                                            <span key={sIdx} className="px-2 py-0.5 rounded-md bg-[#c6a34f]/15 text-[#c6a34f] border border-[#c6a34f]/25 text-[9px] font-mono font-bold">
+                                              {spot}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      </div>
+                                      <p className="text-stone-200 font-semibold bg-white/5 p-3 rounded-xl border border-white/5 leading-relaxed text-[11.5px]">
+                                        {explanation.entryInstructions}
+                                      </p>
+                                    </div>
                                   </div>
                                 </div>
-                              </div>
-                            )}
+                              );
+                            })()}
                           </div>
                         );
                       })}
-                   </div>
-                 )}
+                    </div>
+                  )}
+
+                  {finalDisplayList.length > visibleDisplayList.length && (
+                    <div className="flex justify-center pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleStrategiesCount((prev) => prev + 30)}
+                        className="px-5 py-2.5 rounded-2xl bg-[#1a1814] hover:bg-[#24211a] border border-[#c6a34f]/40 text-[#c6a34f] text-xs font-black uppercase tracking-wider transition-all cursor-pointer"
+                      >
+                        Mostrar mais estratégias ({finalDisplayList.length - visibleDisplayList.length} restantes)
+                      </button>
+                    </div>
+                  )}
               </div>
             </div>
           );

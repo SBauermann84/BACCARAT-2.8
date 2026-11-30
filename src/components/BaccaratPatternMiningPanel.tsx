@@ -27,7 +27,7 @@ interface BaccaratPatternMiningPanelProps {
   existingStrategies?: Strategy[];
 }
 
-export const BaccaratPatternMiningPanel: React.FC<BaccaratPatternMiningPanelProps> = ({
+export const BaccaratPatternMiningPanel: React.FC<BaccaratPatternMiningPanelProps> = React.memo(({
   history,
   onApplyMinedStrategies,
   existingStrategies = []
@@ -37,15 +37,16 @@ export const BaccaratPatternMiningPanel: React.FC<BaccaratPatternMiningPanelProp
   const [isMining, setIsMining] = useState<boolean>(false);
   const [minAssertiveness, setMinAssertiveness] = useState<number>(50);
 
-  // Auto-run mining asynchronously to prevent UI freeze
+  // Auto-run mining asynchronously & debounced on recent 500 rounds to prevent UI freeze
   useEffect(() => {
     if (history) {
       setIsMining(true);
       const timer = setTimeout(() => {
-        const mined = mineBaccaratPatterns(history);
+        const recentHist = history.length > 500 ? history.slice(0, 500) : history;
+        const mined = mineBaccaratPatterns(recentHist, 70, { maxWindow: 500, maxEvalRounds: 80 });
         setMinedPatterns(mined);
         setIsMining(false);
-      }, 50);
+      }, 250);
       return () => clearTimeout(timer);
     }
   }, [history]);
@@ -53,10 +54,11 @@ export const BaccaratPatternMiningPanel: React.FC<BaccaratPatternMiningPanelProp
   const handleManualMining = () => {
     setIsMining(true);
     setTimeout(() => {
-      const mined = mineBaccaratPatterns(history);
+      const recentHist = history.length > 500 ? history.slice(0, 500) : history;
+      const mined = mineBaccaratPatterns(recentHist, 70, { maxWindow: 500, maxEvalRounds: 80 });
       setMinedPatterns(mined);
       setIsMining(false);
-    }, 300);
+    }, 100);
   };
 
   const togglePatternActive = (id: string) => {
@@ -392,6 +394,6 @@ export const BaccaratPatternMiningPanel: React.FC<BaccaratPatternMiningPanelProp
       )}
     </div>
   );
-};
+});
 
 export default BaccaratPatternMiningPanel;

@@ -24,6 +24,7 @@ import {
   ChevronRight
 } from 'lucide-react';
 import { GameType } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
 import { useTranslation } from '../locales/translations';
 
@@ -35,7 +36,7 @@ interface OverlayWidgetProps {
   derivedStats: any;
 }
 
-export const OverlayWidget: React.FC<OverlayWidgetProps> = ({
+export const OverlayWidget: React.FC<OverlayWidgetProps> = React.memo(({
   activeSignals,
   onAddResult,
   currentGameType,
@@ -51,7 +52,17 @@ export const OverlayWidget: React.FC<OverlayWidgetProps> = ({
     bankroll, 
     removeLastResult, 
     resetHistory 
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((state) => ({
+      historyRoulette: state.historyRoulette,
+      historyBaccarat: state.historyBaccarat,
+      simulationHistoryBaccarat: state.simulationHistoryBaccarat,
+      isSimulationMode: state.isSimulationMode,
+      bankroll: state.bankroll,
+      removeLastResult: state.removeLastResult,
+      resetHistory: state.resetHistory
+    }))
+  );
 
   // Mini state control
   const hudSeqScrollRef = useRef<HTMLDivElement>(null);
@@ -671,4 +682,4 @@ export const OverlayWidget: React.FC<OverlayWidgetProps> = ({
       )}
     </div>
   );
-};
+});

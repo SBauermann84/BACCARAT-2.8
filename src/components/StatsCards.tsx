@@ -20,7 +20,7 @@ interface StatsCardsProps {
 
 const StatsCards: React.FC<StatsCardsProps> = ({ bankroll, sessions }) => {
   const { t } = useTranslation();
-  const { settings } = useAppStore();
+  const settings = useAppStore(state => state.settings);
   
   const getCurrencySymbol = (currencyCode: string) => {
     switch (currencyCode) {
@@ -100,4 +100,4 @@ const StatsCards: React.FC<StatsCardsProps> = ({ bankroll, sessions }) => {
   );
 };
 
-export default StatsCards;
+export default React.memo(StatsCards);

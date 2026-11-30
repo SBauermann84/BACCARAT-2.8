@@ -1,6 +1,6 @@
 import React from 'react';
 import { GameType, GameResult, ManagementConfig, ManagementMode, RiskProfile } from '../types';
-import { getDynamicBetAndState, updateProgressionState, getProtectionUnitsForConfig, safeRoundMoney } from '../engines/progressionEngine';
+import { getDynamicBetAndState, updateProgressionState, getProtectionUnitsForConfig, safeRoundMoney, ProgressionState } from '../engines/progressionEngine';
 import { Sparkles, ArrowRight, Shield, ShieldAlert, Undo2, RefreshCw, Check, ChevronLeft, ChevronRight } from 'lucide-react';
 import BaccaratRoadmaps from './BaccaratRoadmaps';
 import { useTranslation } from '../locales/translations';
@@ -21,6 +21,7 @@ interface OtherGameInputProps {
   onManualTargetChange?: (target: BaccaratManualTarget) => void;
   effectiveTarget?: 'PLAYER' | 'BANKER' | 'TIE' | null;
   isRecoveryContinuation?: boolean;
+  externalProgressionState?: ProgressionState;
 }
 
 const OtherGameInput: React.FC<OtherGameInputProps> = ({ 
@@ -35,7 +36,8 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
   manualTarget = 'AUTO',
   onManualTargetChange,
   effectiveTarget = null,
-  isRecoveryContinuation = false
+  isRecoveryContinuation = false,
+  externalProgressionState
 }) => {
   const { tEntry } = useTranslation();
   const beadScrollRef = React.useRef<HTMLDivElement>(null);
@@ -72,10 +74,10 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
     ? 0.95
     : (signalEntryLower.includes('tie') || signalEntryLower === 't' || signalEntryLower === 'tier' || signalEntryLower.includes('empate') ? 8 : 1);
 
-  // Dynamic progression calculations for Baccarat (positionCount is 1)
+  // Dynamic progression calculations for Baccarat (reuse precomputed state from App when supplied)
   const currentState = React.useMemo(
-    () => getDynamicBetAndState(history, config, 1, undefined, activePayoutRatio),
-    [history, config, activePayoutRatio]
+    () => externalProgressionState || getDynamicBetAndState(history, config, 1, undefined, activePayoutRatio),
+    [externalProgressionState, history, config, activePayoutRatio]
   );
   const currentBet = currentState.currentBetSize;
   const initialBet = safeRoundMoney(config.minChip || config.initialBet || 1.0);
@@ -129,7 +131,7 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
     ? Number((tieCoverUnits * currentBet).toFixed(2))
     : 0;
 
-  const chronoHistory = React.useMemo(() => [...history].reverse(), [history]);
+  const chronoHistory = React.useMemo(() => history.slice(0, 600).reverse(), [history]);
 
   const renderBaccaratGrid = () => (
     <div className="w-full mb-4">
@@ -414,4 +416,4 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
   );
 };
 
-export default OtherGameInput;
+export default React.memo(OtherGameInput);

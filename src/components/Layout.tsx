@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from '../locales/translations';
 import { GameType } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
 import { safeStorage } from '../utils/safeStorage';
 
@@ -57,7 +58,12 @@ const Layout: React.FC<LayoutProps> = ({
   };
   const { t, lang } = useTranslation();
   
-  const { settings, bankroll } = useAppStore();
+  const { settings, bankroll } = useAppStore(
+    useShallow((state) => ({
+      settings: state.settings,
+      bankroll: state.bankroll
+    }))
+  );
   const isExtremeNightMode = settings?.extremeNightMode === true;
   const isVisualAlertsEnabled = settings?.stopVisualAlertsEnabled !== false;
 
