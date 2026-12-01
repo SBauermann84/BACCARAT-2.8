@@ -139,9 +139,12 @@ const Layout: React.FC<LayoutProps> = ({
       }
     };
 
-    checkStorage();
-    const interval = setInterval(checkStorage, 8000);
-    return () => clearInterval(interval);
+    const initialTimer = setTimeout(checkStorage, 1500);
+    const interval = setInterval(checkStorage, 30000);
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+    };
   }, []);
 
   const mainNavGroup = [

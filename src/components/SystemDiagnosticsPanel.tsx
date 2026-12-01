@@ -149,11 +149,14 @@ export const SystemDiagnosticsPanel: React.FC = () => {
       });
     }
 
-    // Run a fast silent initial benchmark
-    runBenchmark(true);
+    // Initialize lightweight non-blocking metrics; full 500k stress test runs on demand
+    const timer = setTimeout(() => {
+      runBenchmark(true, 25000);
+    }, 60);
+    return () => clearTimeout(timer);
   }, []);
 
-  const runBenchmark = (silent = false) => {
+  const runBenchmark = (silent = false, iterations = 500000) => {
     if (!silent) setIsBenchmarking(true);
 
     // Give browser time to display loading state
@@ -161,21 +164,21 @@ export const SystemDiagnosticsPanel: React.FC = () => {
       const start = performance.now();
       let temp = 0.001;
       
-      // Perform 500,000 intensive mathematical operations
-      for (let i = 0; i < 500000; i++) {
+      for (let i = 0; i < iterations; i++) {
         temp += Math.sin(i) * Math.cos(i);
       }
 
       const end = performance.now();
       const durationMs = end - start;
+      const normalizedDuration = iterations === 500000 ? durationMs : durationMs * (500000 / Math.max(1, iterations));
       
       // Calculate a relative score. Lower duration -> Higher score.
-      const score = Math.round(15000 / Math.max(0.1, durationMs));
+      const score = Math.round(15000 / Math.max(0.1, normalizedDuration));
 
-      setBenchmarkTime(parseFloat(durationMs.toFixed(2)));
+      setBenchmarkTime(parseFloat(normalizedDuration.toFixed(2)));
       setBenchmarkScore(score);
       setIsBenchmarking(false);
-    }, silent ? 0 : 300);
+    }, silent ? 0 : 120);
   };
 
   const getStoragePercent = () => {

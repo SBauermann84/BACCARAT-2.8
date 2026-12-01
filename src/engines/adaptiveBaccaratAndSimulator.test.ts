@@ -381,6 +381,19 @@ test('useAppStore automatically syncs Mesa Baccarat insert/undo/reset and FIFO 2
   useAppStore.getState().removeLastResult(GameType.BACCARAT);
   assert.equal(useAppStore.getState().backtestHistoryBaccarat.length, 2);
 
+  // 4b. Explicit removeLastBacktestResult deletes only the newest accumulated result (e.g., orphaned 'T')
+  useAppStore.getState().addResult(makeLive('orphan-t', 'T', 3500));
+  useAppStore.getState().resetHistory(GameType.BACCARAT);
+  assert.equal(useAppStore.getState().historyBaccarat.length, 0);
+  assert.equal(useAppStore.getState().backtestHistoryBaccarat.length, 3);
+  assert.equal(useAppStore.getState().backtestHistoryBaccarat[0].result, 'T');
+
+  const removed = useAppStore.getState().removeLastBacktestResult();
+  assert.deepEqual(removed, { resultChar: 'T', remainingCount: 2 });
+  assert.equal(useAppStore.getState().backtestHistoryBaccarat.length, 2);
+  assert.equal(useAppStore.getState().backtestHistoryBaccarat[0].id, 'm2');
+  assert.equal(useAppStore.getState().historyBaccarat.length, 0);
+
   // 5. Rolling 20,000 FIFO renewal: fill to 20,000, add 1 more on Mesa Baccarat -> length stays 20,000, newest at 0, oldest dropped
   const base20k: GameResult[] = [];
   for (let i = 0; i < 20000; i++) {
@@ -998,6 +1011,68 @@ test('Auto day transition never erases today first round (T/P/B) from Mesa Bacca
   useAppStore.getState().resetHistory(GameType.BACCARAT);
   useAppStore.getState().resetBacktestHistory(GameType.BACCARAT);
 });
+
+test('seedBacktestHistory imports exclusively into 18 Modos IA without altering Mesa Baccarat roadmaps, and live operating continues collecting', async () => {
+  const { useAppStore } = await import('../store/useAppStore');
+
+  useAppStore.getState().resetHistory(GameType.BACCARAT);
+  useAppStore.getState().resetBacktestHistory(GameType.BACCARAT);
+
+  const now = Date.now();
+  // Add 1 real Mesa Baccarat result first
+  useAppStore.getState().addResult({
+    id: 'mesa-live-1',
+    gameType: GameType.BACCARAT,
+    result: 'P',
+    timestamp: now,
+    sessionId: 'live-mesa',
+    metadata: {},
+    profit: 0
+  });
+
+  // Bulk import 30 historical rounds into 18 Modos IA only
+  const imported: GameResult[] = Array.from({ length: 30 }, (_, idx) => ({
+    id: `bulk-imp-${idx}`,
+    gameType: GameType.BACCARAT,
+    result: idx % 3 === 0 ? 'B' : (idx % 5 === 0 ? 'T' : 'P'),
+    timestamp: now - (30 - idx) * 1000,
+    sessionId: 'bulk-import',
+    metadata: {}
+  }));
+
+  useAppStore.getState().seedBacktestHistory(imported);
+
+  const afterImport = useAppStore.getState();
+  assert.equal(afterImport.historyBaccarat.length, 1, 'Mesa Baccarat history must remain untouched by 18 Modos IA bulk import');
+  assert.equal(afterImport.historyBaccarat[0].id, 'mesa-live-1');
+  assert.equal(afterImport.backtestHistoryBaccarat.length, 31, '18 Modos IA collector must contain live + imported rounds');
+
+  // Continuing to operate live on Mesa Baccarat must add to both Mesa and 18 Modos IA
+  useAppStore.getState().addResult({
+    id: 'mesa-live-2',
+    gameType: GameType.BACCARAT,
+    result: 'B',
+    timestamp: now + 5000,
+    sessionId: 'live-mesa',
+    metadata: {},
+    profit: 10
+  });
+
+  const afterLiveClick = useAppStore.getState();
+  assert.equal(afterLiveClick.historyBaccarat.length, 2, 'Live operating must keep adding to Mesa Baccarat');
+  assert.equal(afterLiveClick.historyBaccarat[0].id, 'mesa-live-2');
+  assert.equal(afterLiveClick.backtestHistoryBaccarat.length, 32, 'Live operating must continue collecting into 18 Modos IA');
+  assert.equal(afterLiveClick.backtestHistoryBaccarat[0].id, 'mesa-live-2');
+
+  // Auto-Pause Stop Win and Stop Loss defaults must be false (only lock when explicitly enabled in Settings)
+  assert.equal(afterLiveClick.settings.autoPauseStopWin, false);
+  assert.equal(afterLiveClick.settings.autoPauseStopLoss, false);
+  assert.equal(afterLiveClick.settings.autoPauseEnabled, false);
+
+  useAppStore.getState().resetHistory(GameType.BACCARAT);
+  useAppStore.getState().resetBacktestHistory(GameType.BACCARAT);
+});
+
 
 
 

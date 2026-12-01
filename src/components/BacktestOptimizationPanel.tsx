@@ -7,15 +7,18 @@ import { runManagementModesComparisonAsync } from '../engines/managementComparis
 import {
   Award,
   Trash2,
+  Undo2,
   Upload,
   TrendingUp,
   Layers
 } from 'lucide-react';
 import { BulkHistoryImportModal } from './BulkHistoryImportModal';
 import { BeadOutcome, buildSequentialBulkTimestamps } from '../utils/beadPlateImageParser';
+import { safeStorage } from '../utils/safeStorage';
 
 const MAX_HISTORY_CAPACITY = 20000;
 const TABLE_MIN_CHIP_OPTIONS = [0.5, 1, 2.5, 5, 10];
+const MODES18_MIN_CHIP_STORAGE_KEY = 'modes18_tableMinChip_v1';
 
 export const BacktestOptimizationPanel: React.FC = () => {
   const {
@@ -23,29 +26,33 @@ export const BacktestOptimizationPanel: React.FC = () => {
     historyBaccarat,
     strategiesBaccarat,
     strategies,
-    storeMinChip,
-    seedGameHistory,
-    resetBacktestHistory,
-    resetHistory
+    seedBacktestHistory,
+    removeLastBacktestResult,
+    resetBacktestHistory
   } = useAppStore(
     useShallow((state) => ({
       backtestHistoryBaccarat: state.backtestHistoryBaccarat,
       historyBaccarat: state.historyBaccarat,
       strategiesBaccarat: state.strategiesBaccarat,
       strategies: state.strategies,
-      storeMinChip: state.bankrollBaccarat?.management?.minChip,
-      seedGameHistory: state.seedGameHistory,
-      resetBacktestHistory: state.resetBacktestHistory,
-      resetHistory: state.resetHistory
+      seedBacktestHistory: state.seedBacktestHistory,
+      removeLastBacktestResult: state.removeLastBacktestResult,
+      resetBacktestHistory: state.resetBacktestHistory
     }))
   );
 
   const [comparisonBankroll, setComparisonBankroll] = React.useState<number>(1000);
   const [comparisonBankrollInput, setComparisonBankrollInput] = React.useState<string>('1000');
   const [tableMinChip, setTableMinChip] = React.useState<number>(() => {
-    const c = Number(storeMinChip);
-    return Number.isFinite(c) && c >= 0.5 ? c : 1;
+    const raw = Number(safeStorage.getItem(MODES18_MIN_CHIP_STORAGE_KEY));
+    return Number.isFinite(raw) && raw >= 0.5 ? raw : 1;
   });
+
+  const handleSelectTableMinChip = React.useCallback((chip: number) => {
+    const safeChip = Number.isFinite(chip) && chip >= 0.5 ? chip : 1;
+    setTableMinChip(safeChip);
+    safeStorage.setItem(MODES18_MIN_CHIP_STORAGE_KEY, String(safeChip));
+  }, []);
   const [adaptToBankroll, setAdaptToBankroll] = React.useState<boolean>(true);
   const [sourceMode, setSourceMode] = React.useState<string>('COMBINED');
   const [statusFeedback, setStatusFeedback] = React.useState<string | null>(null);
@@ -118,7 +125,7 @@ export const BacktestOptimizationPanel: React.FC = () => {
             setIsCalculating(false);
           }
         });
-    }, 30);
+    }, 150);
 
     return () => {
       clearTimeout(timer);
@@ -145,12 +152,20 @@ export const BacktestOptimizationPanel: React.FC = () => {
     setStatusFeedback(msg);
     setTimeout(() => {
       setStatusFeedback(prev => (prev === msg ? null : prev));
-    }, 3000);
+    }, 5000);
   };
 
   const handleClearHistory = () => {
     resetBacktestHistory(GameType.BACCARAT);
     notifyFeedback('Base acumulada de 20.000 rodadas limpa.');
+  };
+
+  const handleRemoveLastCollectedResult = () => {
+    const removed = removeLastBacktestResult();
+    if (!removed) return;
+    notifyFeedback(
+      `Último resultado "${removed.resultChar}" removido da coleta automática (${removed.remainingCount.toLocaleString('pt-BR')} / 20.000).`
+    );
   };
 
   const handleBulkImportOutcomes = (outcomes: BeadOutcome[], clearBeforeImport: boolean) => {
@@ -159,10 +174,7 @@ export const BacktestOptimizationPanel: React.FC = () => {
     const now = Date.now();
     const latestExistingTs = clearBeforeImport
       ? 0
-      : Math.max(
-          activeHistory[0]?.timestamp || 0,
-          (historyBaccarat || [])[0]?.timestamp || 0
-        );
+      : (activeHistory[0]?.timestamp || 0);
     const timestamps = buildSequentialBulkTimestamps(outcomes.length, latestExistingTs, now);
 
     const generatedResults: GameResult[] = outcomes.map((resVal, idx) => ({
@@ -175,13 +187,12 @@ export const BacktestOptimizationPanel: React.FC = () => {
     }));
 
     if (clearBeforeImport) {
-      resetHistory(GameType.BACCARAT);
       resetBacktestHistory(GameType.BACCARAT);
     }
 
-    seedGameHistory(GameType.BACCARAT, generatedResults);
+    seedBacktestHistory(generatedResults);
     notifyFeedback(
-      `${generatedResults.length.toLocaleString('pt-BR')} rodadas importadas, padrões minerados e 18 modos recalculados!`
+      `${generatedResults.length.toLocaleString('pt-BR')} rodadas importadas no 18 Modos IA, padrões minerados e placa da mesa preservada!`
     );
   };
 
@@ -300,7 +311,7 @@ export const BacktestOptimizationPanel: React.FC = () => {
                     <button
                       key={chip}
                       type="button"
-                      onClick={() => setTableMinChip(chip)}
+                      onClick={() => handleSelectTableMinChip(chip)}
                       className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold font-mono tabular-nums transition-colors cursor-pointer border ${
                         tableMinChip === chip
                           ? 'bg-[#c6a34f] text-black border-[#c6a34f]'
@@ -523,28 +534,45 @@ export const BacktestOptimizationPanel: React.FC = () => {
                 {statusFeedback}
               </div>
             )}
-            <div className="flex flex-wrap gap-2">
+            <div className="space-y-2">
               <button
                 type="button"
-                onClick={() => setIsImportOpen(true)}
-                className="flex-1 min-w-[120px] py-2 px-3 bg-white/5 hover:bg-white/10 border border-white/15 text-white font-semibold rounded-lg text-xs whitespace-nowrap transition-colors cursor-pointer flex items-center justify-center gap-1.5"
-              >
-                <Upload size={13} className="shrink-0" />
-                <span>Importar Histórico</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleClearHistory}
+                onClick={handleRemoveLastCollectedResult}
                 disabled={activeHistory.length === 0}
-                className={`flex-1 min-w-[120px] py-2 px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors flex items-center justify-center gap-1.5 ${
+                className={`w-full py-2 px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors flex items-center justify-center gap-1.5 ${
                   activeHistory.length === 0
                     ? 'bg-zinc-900 text-zinc-600 border border-white/5 cursor-not-allowed'
-                    : 'bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-300 cursor-pointer'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 cursor-pointer'
                 }`}
               >
-                <Trash2 size={13} className="shrink-0" />
-                <span>Limpar Base 20k</span>
+                <Undo2 size={13} className="shrink-0" />
+                <span>
+                  {recentChips.length > 0 ? `Apagar Último (${recentChips[0]})` : 'Apagar Último'}
+                </span>
               </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsImportOpen(true)}
+                  className="py-2 px-3 bg-white/5 hover:bg-white/10 border border-white/15 text-white font-semibold rounded-lg text-xs whitespace-nowrap transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                >
+                  <Upload size={13} className="shrink-0" />
+                  <span>Importar Histórico</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearHistory}
+                  disabled={activeHistory.length === 0}
+                  className={`py-2 px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors flex items-center justify-center gap-1.5 ${
+                    activeHistory.length === 0
+                      ? 'bg-zinc-900 text-zinc-600 border border-white/5 cursor-not-allowed'
+                      : 'bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-300 cursor-pointer'
+                  }`}
+                >
+                  <Trash2 size={13} className="shrink-0" />
+                  <span>Limpar Base 20k</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

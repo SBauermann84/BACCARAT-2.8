@@ -1418,15 +1418,16 @@ export default function App() {
   }, [filteredHistory, bankroll.initialBalance, winRate, bankroll.management]);
 
   const isAutoPaused = React.useMemo(() => {
-    if (settings.autoPauseEnabled === false) return false;
     const initialBalance = bankroll?.initialBalance ?? 1000;
     const balance = bankroll?.balance ?? 1000;
     const currentLoss = initialBalance - balance;
     const currentProfit = balance - initialBalance;
     const stopLoss = bankroll?.stopLoss ?? 100;
     const stopWin = bankroll?.stopWin ?? 200;
-    return (currentLoss > 0 && currentLoss >= stopLoss) || (currentProfit > 0 && currentProfit >= stopWin);
-  }, [settings.autoPauseEnabled, bankroll?.initialBalance, bankroll?.balance, bankroll?.stopLoss, bankroll?.stopWin]);
+    const pauseOnWin = settings.autoPauseStopWin === true && stopWin > 0 && currentProfit > 0 && currentProfit >= stopWin;
+    const pauseOnLoss = settings.autoPauseStopLoss === true && stopLoss > 0 && currentLoss > 0 && currentLoss >= stopLoss;
+    return pauseOnWin || pauseOnLoss;
+  }, [settings.autoPauseStopWin, settings.autoPauseStopLoss, bankroll?.initialBalance, bankroll?.balance, bankroll?.stopLoss, bankroll?.stopWin]);
 
   const ROULETTE_CANDIDATES = [
     {
@@ -4683,17 +4684,55 @@ export default function App() {
                      </button>
                   </div>
 
-                  <div className="flex items-center justify-between">
+                  <div className="space-y-3 p-4 rounded-2xl bg-white/[0.03] border border-white/10">
                      <div>
                         <div className="text-sm font-bold">{t('settings.autoPause')}</div>
-                        <div className="text-[10px] text-white/40">{t('settings.autoPause.desc')}</div>
+                        <div className="text-[10px] text-white/45">
+                          Os botões da mesa (Player / Tie / Banker) só travam se o respectivo botão abaixo estiver ativado.
+                        </div>
                      </div>
-                     <button 
-                        onClick={() => updateSettings({ autoPauseEnabled: settings.autoPauseEnabled !== false ? false : true })}
-                        className={`w-12 h-6 rounded-full transition-all relative ${settings.autoPauseEnabled !== false ? 'bg-[#c6a34f]' : 'bg-zinc-800'}`}
-                     >
-                        <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${settings.autoPauseEnabled !== false ? 'right-1' : 'left-1'}`} />
-                     </button>
+
+                     <div className="flex items-center justify-between pt-1">
+                        <div>
+                           <div className="text-xs font-bold text-emerald-400">Auto-Pause no Stop Win</div>
+                           <div className="text-[10px] text-white/40">Trava os botões da mesa ao atingir a meta de Stop Win</div>
+                        </div>
+                        <button
+                           type="button"
+                           aria-label="Auto-Pause no Stop Win"
+                           onClick={() => {
+                             const nextWin = !(settings.autoPauseStopWin === true);
+                             updateSettings({
+                               autoPauseStopWin: nextWin,
+                               autoPauseEnabled: nextWin || settings.autoPauseStopLoss === true
+                             });
+                           }}
+                           className={`w-12 h-6 rounded-full transition-all relative shrink-0 cursor-pointer ${settings.autoPauseStopWin === true ? 'bg-emerald-500' : 'bg-zinc-800'}`}
+                        >
+                           <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${settings.autoPauseStopWin === true ? 'right-1' : 'left-1'}`} />
+                        </button>
+                     </div>
+
+                     <div className="flex items-center justify-between pt-1 border-t border-white/5">
+                        <div>
+                           <div className="text-xs font-bold text-red-400">Auto-Pause no Stop Loss</div>
+                           <div className="text-[10px] text-white/40">Trava os botões da mesa ao atingir o limite de Stop Loss</div>
+                        </div>
+                        <button
+                           type="button"
+                           aria-label="Auto-Pause no Stop Loss"
+                           onClick={() => {
+                             const nextLoss = !(settings.autoPauseStopLoss === true);
+                             updateSettings({
+                               autoPauseStopLoss: nextLoss,
+                               autoPauseEnabled: nextLoss || settings.autoPauseStopWin === true
+                             });
+                           }}
+                           className={`w-12 h-6 rounded-full transition-all relative shrink-0 cursor-pointer ${settings.autoPauseStopLoss === true ? 'bg-red-500' : 'bg-zinc-800'}`}
+                        >
+                           <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${settings.autoPauseStopLoss === true ? 'right-1' : 'left-1'}`} />
+                        </button>
+                     </div>
                   </div>
 
                   <div className="flex items-center justify-between p-4 rounded-2xl bg-[#c6a34f]/5 border border-[#c6a34f]/20">
