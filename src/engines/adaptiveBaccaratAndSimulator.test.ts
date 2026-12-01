@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { GameResult, GameType, ManagementConfig, ManagementMode, RiskProfile, Strategy } from '../types';
 import { dynamicStrategyEngine, getStrategyExplanation } from './dynamicStrategyEngine';
 import { strategyEngine, evaluateBaccaratSequencePattern } from './strategyEngine';
-import { runBacktest, runManagementModesComparison } from './backtestEngine';
+import { runBacktest, runManagementModesComparison, resolveBankrollOperationalProfile } from './backtestEngine';
 import { runManagementModesComparisonAsync } from './managementComparisonAsync';
 import {
   calculatePayoutRatioForEntry,
@@ -11,6 +11,7 @@ import {
   getInitialProgressionState,
   updateProgressionState
 } from './progressionEngine';
+import { buildBeadPlate, buildBigRoad } from '../utils/baccaratRoads';
 
 function makeBaccaratHistoryNewestFirst(chronologicalOutcomes: Array<'P' | 'B' | 'T'>): GameResult[] {
   const baseTs = 1_700_000_000_000;
@@ -841,4 +842,162 @@ test('getDynamicBetAndState preserves exact progression math across negative/pos
     assert.deepEqual(actual.labouchereList, expected.labouchereList, `${mode} labouchereList mismatch`);
   }
 });
+
+test('18 Modos IA adapts operational parameters and simulation results to bankroll size and real table minimum chip', async () => {
+  const p100 = resolveBankrollOperationalProfile(100, { tableMinChip: 5, adaptToBankroll: true });
+  const p500 = resolveBankrollOperationalProfile(500, { tableMinChip: 5, adaptToBankroll: true });
+  const p1000 = resolveBankrollOperationalProfile(1000, { tableMinChip: 5, adaptToBankroll: true });
+  const p5000 = resolveBankrollOperationalProfile(5000, { tableMinChip: 5, adaptToBankroll: true });
+
+  // R$ 100 on a R$ 5 table is chip-constrained (5% per entry), shorter recovery cap (N4), +15% target, -35% stop
+  assert.equal(p100.tierId, 'micro');
+  assert.equal(p100.initialBet, 5);
+  assert.equal(p100.effectiveEntryPct, 5);
+  assert.equal(p100.isChipConstrained, true);
+  assert.equal(p100.targetPct, 15);
+  assert.equal(p100.stopLossPct, 35);
+  assert.equal(p100.maxRecoveryLevels, 4);
+
+  // R$ 500 on a R$ 5 table gets 1% entry, +10% target, -45% stop, N6 cap
+  assert.equal(p500.tierId, 'mid');
+  assert.equal(p500.initialBet, 5);
+  assert.equal(p500.effectiveEntryPct, 1);
+  assert.equal(p500.isChipConstrained, false);
+  assert.equal(p500.targetPct, 10);
+  assert.equal(p500.stopLossPct, 45);
+  assert.equal(p500.maxRecoveryLevels, 6);
+
+  // R$ 1.000 on R$ 1 table enters at R$ 8 (0.8%), +8% target, -30% stop, N8 cap
+  const p1000Chip1 = resolveBankrollOperationalProfile(1000, { tableMinChip: 1, adaptToBankroll: true });
+  assert.equal(p1000Chip1.tierId, 'solid');
+  assert.equal(p1000Chip1.initialBet, 8);
+  assert.equal(p1000Chip1.targetPct, 8);
+  assert.equal(p1000Chip1.stopLossPct, 30);
+  assert.equal(p1000Chip1.maxRecoveryLevels, 8);
+
+  // R$ 5.000 on R$ 5 table enters conservatively at R$ 25 (0.5%), +5% target, -20% stop, N10 cap
+  assert.equal(p5000.tierId, 'high');
+  assert.equal(p5000.initialBet, 25);
+  assert.equal(p5000.effectiveEntryPct, 0.5);
+  assert.equal(p5000.targetPct, 5);
+  assert.equal(p5000.stopLossPct, 20);
+  assert.equal(p5000.maxRecoveryLevels, 10);
+  assert.equal(p1000.tierId, 'solid');
+
+  // Verify live 18-mode simulator produces distinct rankings/metrics across bankroll tiers
+  const seq: Array<'P' | 'B' | 'T'> = ['P', 'B', 'P', 'P', 'B', 'P', 'B', 'B', 'P', 'B', 'P', 'P', 'B', 'T', 'B', 'P'];
+  const chrono: Array<'P' | 'B' | 'T'> = [];
+  for (let i = 0; i < 40; i++) chrono.push(...seq);
+  const hist = makeBaccaratHistoryNewestFirst(chrono);
+
+  const sim100 = runManagementModesComparison(hist, GameType.BACCARAT, 100, {
+    tableMinChip: 5,
+    adaptToBankroll: true
+  });
+  const sim1000 = runManagementModesComparison(hist, GameType.BACCARAT, 1000, {
+    tableMinChip: 5,
+    adaptToBankroll: true
+  });
+  const sim5000 = runManagementModesComparison(hist, GameType.BACCARAT, 5000, {
+    tableMinChip: 5,
+    adaptToBankroll: true
+  });
+
+  assert.equal(sim100.operationalProfile.tierId, 'micro');
+  assert.equal(sim1000.operationalProfile.tierId, 'solid');
+  assert.equal(sim5000.operationalProfile.tierId, 'high');
+
+  const mg100 = sim100.modes.find(m => m.mode === ManagementMode.MARTINGALE)!;
+  const mg5000 = sim5000.modes.find(m => m.mode === ManagementMode.MARTINGALE)!;
+  assert.notDeepEqual(
+    { wr: mg100.winRate10, sl: mg100.stopLossRate, dd: mg100.maxDrawdownPct, rec: mg100.maxRecoveryLevel },
+    { wr: mg5000.winRate10, sl: mg5000.stopLossRate, dd: mg5000.maxDrawdownPct, rec: mg5000.maxRecoveryLevel },
+    'R$ 100 on R$ 5 table and R$ 5.000 must behave differently across progression metrics'
+  );
+
+  const asyncSim100 = await runManagementModesComparisonAsync(hist, GameType.BACCARAT, 100, {
+    tableMinChip: 5,
+    adaptToBankroll: true
+  });
+  assert.deepEqual(asyncSim100, sim100, 'Async worker wrapper must forward tableMinChip and adaptToBankroll identically');
+});
+
+test('Auto day transition never erases today first round (T/P/B) from Mesa Baccarat and stays synced with 18 Modos IA', async () => {
+  const { useAppStore } = await import('../store/useAppStore');
+
+  useAppStore.getState().resetHistory(GameType.BACCARAT);
+  useAppStore.getState().resetBacktestHistory(GameType.BACCARAT);
+
+  const now = Date.now();
+  const yesterdayStr = new Date(now - 24 * 60 * 60 * 1000).toLocaleDateString('sv-SE');
+  const todayStr = new Date(now).toLocaleDateString('sv-SE');
+
+  // Simulate stale activeOperationalDateBaccarat from previous day + adding today's first result 'T'
+  useAppStore.setState({ activeOperationalDateBaccarat: yesterdayStr });
+  useAppStore.getState().addResult({
+    id: 'today-first-t',
+    gameType: GameType.BACCARAT,
+    result: 'T',
+    timestamp: now,
+    sessionId: 'test-sess',
+    metadata: {},
+    profit: 0
+  });
+
+  await useAppStore.getState().checkAndTriggerAutoDayTransition(GameType.BACCARAT);
+
+  const afterCheck = useAppStore.getState();
+  assert.equal(afterCheck.activeOperationalDateBaccarat, todayStr, 'Operational date should advance to today');
+  assert.equal(afterCheck.historyBaccarat.length, 1, 'First round T added today must remain on Mesa Baccarat');
+  assert.equal(afterCheck.historyBaccarat[0].result, 'T');
+  assert.equal(afterCheck.backtestHistoryBaccarat.length, 1, 'First round T must also appear in 18 Modos IA collector');
+  assert.equal(afterCheck.backtestHistoryBaccarat[0].result, 'T');
+
+  // Verify roadmaps represent initial Tie ('T') immediately on both Bead Plate and Big Road
+  const bead = buildBeadPlate([{ result: 'T' }], 6, 13);
+  assert.equal(bead.grid[0][0], 'T');
+  const bigBefore = buildBigRoad([{ result: 'T' }], 6);
+  assert.equal(bigBefore.cells.length, 0);
+  assert.equal(bigBefore.pendingTiesAtStart, 1);
+
+  const bigAfter = buildBigRoad([{ result: 'T' }, { result: 'B' }], 6);
+  assert.equal(bigAfter.cells.length, 1);
+  assert.equal(bigAfter.cells[0].winner, 'B');
+  assert.equal(bigAfter.cells[0].tieCount, 1);
+  assert.equal(bigAfter.pendingTiesAtStart, 0);
+
+  // Also test stale previous-day round + today's round preserves today's round while archiving yesterday's
+  useAppStore.getState().resetHistory(GameType.BACCARAT);
+  useAppStore.getState().resetBacktestHistory(GameType.BACCARAT);
+  useAppStore.setState({ activeOperationalDateBaccarat: yesterdayStr });
+  useAppStore.getState().addResult({
+    id: 'yesterday-p',
+    gameType: GameType.BACCARAT,
+    result: 'P',
+    timestamp: now - 36 * 60 * 60 * 1000,
+    sessionId: 'test-sess',
+    metadata: {},
+    profit: 10
+  });
+  useAppStore.getState().addResult({
+    id: 'today-b',
+    gameType: GameType.BACCARAT,
+    result: 'B',
+    timestamp: now,
+    sessionId: 'test-sess',
+    metadata: {},
+    profit: 0
+  });
+
+  await useAppStore.getState().checkAndTriggerAutoDayTransition(GameType.BACCARAT);
+  const afterMixed = useAppStore.getState();
+  assert.equal(afterMixed.activeOperationalDateBaccarat, todayStr);
+  assert.equal(afterMixed.historyBaccarat.length, 1, 'Only previous-day round should be archived; today round stays');
+  assert.equal(afterMixed.historyBaccarat[0].id, 'today-b');
+
+  useAppStore.getState().resetHistory(GameType.BACCARAT);
+  useAppStore.getState().resetBacktestHistory(GameType.BACCARAT);
+});
+
+
 

@@ -183,6 +183,7 @@ export default function App() {
 
   React.useEffect(() => {
     loadDailyStats();
+    useAppStore.getState().checkAndTriggerAutoDayTransition(GameType.BACCARAT);
   }, [loadDailyStats]);
 
   const isGameTab = activeTab === 'baccarat';
@@ -2171,6 +2172,25 @@ export default function App() {
   };
 
   const handleResult = (val: any) => {
+    // Check date transition BEFORE inserting a new round so today's first result is never erased
+    const preCheckStore = useAppStore.getState();
+    const todayDate = new Date().toLocaleDateString('sv-SE');
+    if (
+      !preCheckStore.isSimulationMode &&
+      preCheckStore.activeOperationalDateBaccarat &&
+      preCheckStore.activeOperationalDateBaccarat !== todayDate
+    ) {
+      const priorOps = preCheckStore.historyBaccarat || [];
+      const hasPreviousDayOps = priorOps.some(
+        (op) => new Date(op.timestamp || Date.now()).toLocaleDateString('sv-SE') !== todayDate
+      );
+      if (!hasPreviousDayOps) {
+        useAppStore.setState({ activeOperationalDateBaccarat: todayDate });
+      } else {
+        preCheckStore.checkAndTriggerAutoDayTransition(currentGameType);
+      }
+    }
+
     // Fetch fresh store state to prevent stale react closures
     const freshStore = useAppStore.getState();
     const freshHistory = freshStore.isSimulationMode
@@ -2310,9 +2330,6 @@ export default function App() {
     liveCalibrationTimeoutRef.current = setTimeout(() => {
       liveCalibrationTimeoutRef.current = null;
       if (calibrationRunTokenRef.current !== runToken) return;
-
-      // Check for automatic day transition based on current date
-      useAppStore.getState().checkAndTriggerAutoDayTransition(currentGameType);
 
       // Record pattern to database for future sessions
       if (freshHistory.length >= 2) {

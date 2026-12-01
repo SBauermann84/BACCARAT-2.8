@@ -284,7 +284,7 @@ interface AppState {
   activeOperationalDateBaccarat: string;
   dailyHistory: DailyStatsRecord[];
   loadDailyStats: () => Promise<void>;
-  closeOperationalDay: (gameType: GameType, notes?: string) => Promise<void>;
+  closeOperationalDay: (gameType: GameType, notes?: string, options?: { onlyBeforeDate?: string }) => Promise<void>;
   checkAndTriggerAutoDayTransition: (gameType: GameType) => Promise<void>;
   saveDailyStatsRecord: (record: DailyStatsRecord) => Promise<void>;
   deleteDailyStatsRecord: (recordId: string) => Promise<void>;
@@ -1300,7 +1300,7 @@ export const useAppStore = create<AppState>()(
         set({ dailyHistory: records });
       },
 
-      closeOperationalDay: async (gameType, notes = "") => {
+      closeOperationalDay: async (gameType, notes = "", options?: { onlyBeforeDate?: string }) => {
         if (get().isSimulationMode) return;
 
         const historyKey = 'historyBaccarat';
@@ -1309,8 +1309,24 @@ export const useAppStore = create<AppState>()(
         
         const state = get();
         const currentDate = state[dateKey] || new Date().toLocaleDateString('sv-SE');
-        const dayOps = state[historyKey] || [];
+        const allCurrentOps = state[historyKey] || [];
+        const onlyBeforeDate = options?.onlyBeforeDate;
+        const dayOps = onlyBeforeDate
+          ? allCurrentOps.filter((op) => new Date(op.timestamp || Date.now()).toLocaleDateString('sv-SE') !== onlyBeforeDate)
+          : allCurrentOps;
+        const closingIds = new Set(dayOps.map((op) => op.id));
         const currentBankroll = state[bankrollKey];
+        const nextDate = new Date().toLocaleDateString('sv-SE');
+
+        if (onlyBeforeDate && dayOps.length === 0) {
+          set({ [dateKey]: nextDate });
+          return;
+        }
+
+        const dayOpsProfit = dayOps.reduce((sum, op) => sum + (op.profit || 0), 0);
+        const closedFinalBalance = onlyBeforeDate
+          ? Number((currentBankroll.initialBalance + dayOpsProfit).toFixed(2))
+          : currentBankroll.balance;
 
         const existingRecords = await dailyStatsService.getAllDailyStats();
         const existingRecordsOfGameType = existingRecords.filter(r => r.gameType === GameType.BACCARAT);
@@ -1321,7 +1337,7 @@ export const useAppStore = create<AppState>()(
           GameType.BACCARAT,
           dayOps,
           currentBankroll.initialBalance,
-          currentBankroll.balance,
+          closedFinalBalance,
           notes,
           currentBankroll.management.levels || 3,
           operationNumber
@@ -1329,41 +1345,49 @@ export const useAppStore = create<AppState>()(
 
         await dailyStatsService.saveDailyStats(calculated);
 
-        const autoStopLoss = calculateCumulativeGaleLoss(currentBankroll.management, currentBankroll.balance, 1);
-        const stopLossToUse = currentBankroll.isCustomStopLoss && currentBankroll.stopLoss
-          ? currentBankroll.stopLoss
+        const latestState = get();
+        const latestOps = latestState[historyKey] || [];
+        const remainingOps = closingIds.size > 0
+          ? latestOps.filter((op) => !closingIds.has(op.id))
+          : [];
+        const remainingProfit = remainingOps.reduce((sum, op) => sum + (op.profit || 0), 0);
+
+        const latestBankroll = latestState[bankrollKey] || currentBankroll;
+        const autoStopLoss = calculateCumulativeGaleLoss(latestBankroll.management, closedFinalBalance, 1);
+        const stopLossToUse = latestBankroll.isCustomStopLoss && latestBankroll.stopLoss
+          ? latestBankroll.stopLoss
           : autoStopLoss;
         const updatedBankroll = {
-          ...currentBankroll,
-          initialBalance: currentBankroll.balance,
+          ...latestBankroll,
+          initialBalance: closedFinalBalance,
+          balance: Number((closedFinalBalance + remainingProfit).toFixed(2)),
           stopLoss: stopLossToUse,
           management: {
-            ...currentBankroll.management,
-            initialBalance: currentBankroll.balance,
+            ...latestBankroll.management,
+            initialBalance: closedFinalBalance,
             stopLoss: stopLossToUse
           },
-          profit: 0,
+          profit: Number(remainingProfit.toFixed(2)),
           drawdown: 0
         };
 
-        const nextDate = new Date().toLocaleDateString('sv-SE');
         const newSessionId = `sess-${Math.random().toString(36).substr(2, 9)}`;
 
         const nextStateUpdate: any = {
-          [historyKey]: [],
+          [historyKey]: remainingOps,
           [bankrollKey]: updatedBankroll,
           [dateKey]: nextDate,
           currentSession: {
             id: newSessionId,
             gameType: GameType.BACCARAT,
             startTime: Date.now(),
-            initialBalance: updatedBankroll.balance,
+            initialBalance: updatedBankroll.initialBalance,
             currentBalance: updatedBankroll.balance,
-            profit: 0,
-            history: [],
+            profit: updatedBankroll.profit,
+            history: remainingOps,
             status: 'active'
           },
-          history: [],
+          history: remainingOps,
           bankroll: updatedBankroll
         };
 
@@ -1387,14 +1411,28 @@ export const useAppStore = create<AppState>()(
         const history = state[historyKey] || [];
 
         if (activeDate && activeDate !== todayDate) {
-          console.log(`[Auto Transition] Transição automática de data de ${activeDate} para ${todayDate}.`);
-          await state.closeOperationalDay(GameType.BACCARAT, "Fechamento automático por transição de data.");
-          return;
+          const previousDayOps = history.filter(
+            (op) => new Date(op.timestamp || Date.now()).toLocaleDateString('sv-SE') !== todayDate
+          );
+          if (previousDayOps.length === 0) {
+            set({ [dateKey]: todayDate });
+          } else {
+            console.log(`[Auto Transition] Transição automática de data de ${activeDate} para ${todayDate}.`);
+            await state.closeOperationalDay(
+              GameType.BACCARAT,
+              "Fechamento automático por transição de data.",
+              { onlyBeforeDate: todayDate }
+            );
+            return;
+          }
         }
 
-        if (bankroll && bankroll.maxDailyRounds && bankroll.maxDailyRounds > 0 && history.length >= bankroll.maxDailyRounds) {
-          console.log(`[Auto Transition] Limite diário de rodadas atingido (${history.length}/${bankroll.maxDailyRounds}).`);
-          await state.closeOperationalDay(GameType.BACCARAT, `Fechamento automático por limite diário de ${bankroll.maxDailyRounds} rodadas atingido.`);
+        const freshState = get();
+        const freshHistory = freshState[historyKey] || [];
+        const freshBankroll = freshState[bankrollKey];
+        if (freshBankroll && freshBankroll.maxDailyRounds && freshBankroll.maxDailyRounds > 0 && freshHistory.length >= freshBankroll.maxDailyRounds) {
+          console.log(`[Auto Transition] Limite diário de rodadas atingido (${freshHistory.length}/${freshBankroll.maxDailyRounds}).`);
+          await freshState.closeOperationalDay(GameType.BACCARAT, `Fechamento automático por limite diário de ${freshBankroll.maxDailyRounds} rodadas atingido.`);
         }
       },
 
@@ -1651,6 +1689,7 @@ export const useAppStore = create<AppState>()(
       onRehydrateStorage: () => (state) => {
         if (state) {
           const runSync = () => {
+            useAppStore.getState().checkAndTriggerAutoDayTransition(GameType.BACCARAT);
             learningService.syncAllHistoricalData(
               [],
               state.historyBaccarat,

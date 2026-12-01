@@ -128,7 +128,7 @@ export function buildBigRoad(history: BaccaratHistoryItem[], rows = 6) {
     gridMap.set(`${row},${col}`, cell);
   });
 
-  return { cells, gridMap, maxColReached, occupied };
+  return { cells, gridMap, maxColReached, occupied, pendingTiesAtStart };
 }
 
 /**

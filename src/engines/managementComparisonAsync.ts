@@ -182,7 +182,9 @@ export function runManagementModesComparisonAsync(
       bankrollAmount,
       options: {
         strategies: sanitizeStrategiesForWorker(options?.strategies),
-        sourceMode: options?.sourceMode
+        sourceMode: options?.sourceMode,
+        tableMinChip: options?.tableMinChip,
+        adaptToBankroll: options?.adaptToBankroll
       }
     };
 

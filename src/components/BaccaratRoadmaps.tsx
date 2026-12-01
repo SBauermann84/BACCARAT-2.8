@@ -29,7 +29,7 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
     const roadSlice = history.length > 600 ? history.slice(history.length - 600) : history;
 
     const { grid: beadGrid, maxCols: beadMaxCols } = buildBeadPlate(beadSlice, 6, 13);
-    const { cells: bigRoadCells, maxColReached: bigMaxCol, occupied } = buildBigRoad(roadSlice, 6);
+    const { cells: bigRoadCells, maxColReached: bigMaxCol, occupied, pendingTiesAtStart } = buildBigRoad(roadSlice, 6);
 
     const bigEyeSignals = computeDerivedRoadSignals(bigRoadCells, occupied, 1);
     const bigEyeGrid = buildDerivedRoadGrid(bigEyeSignals, 6);
@@ -57,6 +57,7 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
       beadSliceLen: beadSlice.length,
       bigRoadCells,
       bigMaxCol,
+      pendingTiesAtStart,
       bigEyeGrid,
       smallRoadGrid,
       cockroachGrid,
@@ -72,6 +73,7 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
     beadSliceLen,
     bigRoadCells,
     bigMaxCol,
+    pendingTiesAtStart,
     bigEyeGrid,
     smallRoadGrid,
     cockroachGrid,
@@ -86,15 +88,24 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
   const lastSmallCell = smallRoadGrid.cells[smallRoadGrid.cells.length - 1];
   const lastCockroachCell = cockroachGrid.cells[cockroachGrid.cells.length - 1];
 
-  // Sync scroll cleanly on 1 animation frame without forced layout reflow
+  // Sync scroll cleanly on 1 animation frame so col 0 stays visible for early hands and latest cell stays in view as roads grow
   useEffect(() => {
     const rafId = requestAnimationFrame(() => {
       if (!containerRef.current) return;
       const scrollables = containerRef.current.querySelectorAll<HTMLDivElement>('[data-road-type]');
       scrollables.forEach((el) => {
-        const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
-        if (maxScrollLeft > 0) {
-          el.scrollLeft = maxScrollLeft;
+        const lastCell = el.querySelector('[data-last-cell="true"]') as HTMLElement | null;
+        if (!lastCell) {
+          el.scrollLeft = 0;
+          return;
+        }
+        const elRect = el.getBoundingClientRect();
+        const cellRect = lastCell.getBoundingClientRect();
+        const cellRightInContent = el.scrollLeft + (cellRect.right - elRect.left);
+        if (cellRightInContent + 12 <= el.clientWidth) {
+          el.scrollLeft = 0;
+        } else if (cellRect.right > elRect.right - 8 || cellRect.left < elRect.left + 8) {
+          el.scrollLeft = Math.max(0, cellRightInContent - el.clientWidth + 16);
         }
       });
     });
@@ -102,7 +113,7 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [history.length, activeTab, bigMaxCol, bigEyeGrid.maxCol, smallRoadGrid.maxCol, cockroachGrid.maxCol]);
+  }, [history.length, activeTab, bigMaxCol, pendingTiesAtStart, bigEyeGrid.maxCol, smallRoadGrid.maxCol, cockroachGrid.maxCol]);
 
   // Overall counts
   const totalRounds = history.length;
@@ -186,7 +197,11 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
             const r = idx % 6;
             const c = startCol + Math.floor(idx / 6);
             const cell = gridMap.get(`${r},${c}`);
-            const isLast = Boolean(lastBigCell && cell && lastBigCell.row === r && lastBigCell.col === c);
+            const isInitialPendingTie = !cell && bigRoadCells.length === 0 && pendingTiesAtStart > 0 && r === 0 && c === 0;
+            const isLast = Boolean(
+              (lastBigCell && cell && lastBigCell.row === r && lastBigCell.col === c) ||
+              isInitialPendingTie
+            );
 
             return (
               <div 
@@ -207,6 +222,19 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
                     {cell.tieCount > 0 && (
                       <div className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-emerald-500 text-black text-[8px] font-bold rounded-full flex items-center justify-center border border-black shadow">
                         {cell.tieCount > 1 ? cell.tieCount : ''}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {isInitialPendingTie && (
+                  <div
+                    className="w-5 h-5 rounded-full flex items-center justify-center border-2 border-emerald-500 text-emerald-400 bg-emerald-950/40 text-[9px] font-black ring-2 ring-amber-400 ring-offset-1 ring-offset-black animate-pulse"
+                    title="Empate inicial (aguardando Player ou Banker)"
+                  >
+                    T
+                    {pendingTiesAtStart > 1 && (
+                      <div className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-emerald-500 text-black text-[8px] font-bold rounded-full flex items-center justify-center border border-black shadow">
+                        {pendingTiesAtStart}
                       </div>
                     )}
                   </div>
@@ -467,6 +495,13 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
                         {lastBigCell.winner === 'B' ? 'Banker' : 'Player'}
                       </span>
                     </span>
+                  ) : pendingTiesAtStart > 0 ? (
+                    <span className="flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-white/5 border border-white/10">
+                      <span className="text-white/60">Último:</span>
+                      <span className="text-emerald-400 font-black">
+                        Tie{pendingTiesAtStart > 1 ? ` (×${pendingTiesAtStart})` : ''}
+                      </span>
+                    </span>
                   ) : (
                     <span className="text-[10px] text-white/40 font-normal">Sequência Principal</span>
                   )}
@@ -554,11 +589,15 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
           <div className="space-y-2 w-full">
             <div className="flex items-center justify-between text-xs font-black text-[#c6a34f] uppercase tracking-wider">
               <span>Grande Estrada (Big Road)</span>
-              {lastBigCell && (
+              {lastBigCell ? (
                 <span className="text-xs font-bold text-white/80">
                   Último: <strong className={lastBigCell.winner === 'B' ? 'text-red-400' : 'text-blue-400'}>{lastBigCell.winner === 'B' ? 'Banker' : 'Player'}</strong>
                 </span>
-              )}
+              ) : pendingTiesAtStart > 0 ? (
+                <span className="text-xs font-bold text-white/80">
+                  Último: <strong className="text-emerald-400">Tie{pendingTiesAtStart > 1 ? ` (×${pendingTiesAtStart})` : ''}</strong>
+                </span>
+              ) : null}
             </div>
             {renderBigRoadGrid(32)}
           </div>

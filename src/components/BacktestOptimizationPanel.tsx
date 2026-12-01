@@ -2,7 +2,7 @@ import React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
 import { GameType, GameResult } from '../types';
-import { ManagementComparisonSummary } from '../engines/backtestEngine';
+import { ManagementComparisonSummary, resolveBankrollOperationalProfile } from '../engines/backtestEngine';
 import { runManagementModesComparisonAsync } from '../engines/managementComparisonAsync';
 import {
   Award,
@@ -15,6 +15,7 @@ import { BulkHistoryImportModal } from './BulkHistoryImportModal';
 import { BeadOutcome, buildSequentialBulkTimestamps } from '../utils/beadPlateImageParser';
 
 const MAX_HISTORY_CAPACITY = 20000;
+const TABLE_MIN_CHIP_OPTIONS = [0.5, 1, 2.5, 5, 10];
 
 export const BacktestOptimizationPanel: React.FC = () => {
   const {
@@ -22,6 +23,7 @@ export const BacktestOptimizationPanel: React.FC = () => {
     historyBaccarat,
     strategiesBaccarat,
     strategies,
+    storeMinChip,
     seedGameHistory,
     resetBacktestHistory,
     resetHistory
@@ -31,6 +33,7 @@ export const BacktestOptimizationPanel: React.FC = () => {
       historyBaccarat: state.historyBaccarat,
       strategiesBaccarat: state.strategiesBaccarat,
       strategies: state.strategies,
+      storeMinChip: state.bankrollBaccarat?.management?.minChip,
       seedGameHistory: state.seedGameHistory,
       resetBacktestHistory: state.resetBacktestHistory,
       resetHistory: state.resetHistory
@@ -39,6 +42,11 @@ export const BacktestOptimizationPanel: React.FC = () => {
 
   const [comparisonBankroll, setComparisonBankroll] = React.useState<number>(1000);
   const [comparisonBankrollInput, setComparisonBankrollInput] = React.useState<string>('1000');
+  const [tableMinChip, setTableMinChip] = React.useState<number>(() => {
+    const c = Number(storeMinChip);
+    return Number.isFinite(c) && c >= 0.5 ? c : 1;
+  });
+  const [adaptToBankroll, setAdaptToBankroll] = React.useState<boolean>(true);
   const [sourceMode, setSourceMode] = React.useState<string>('COMBINED');
   const [statusFeedback, setStatusFeedback] = React.useState<string | null>(null);
   const [isImportOpen, setIsImportOpen] = React.useState(false);
@@ -67,6 +75,15 @@ export const BacktestOptimizationPanel: React.FC = () => {
   const [comparisonResult, setComparisonResult] = React.useState<ManagementComparisonSummary | null>(null);
   const [isCalculating, setIsCalculating] = React.useState<boolean>(false);
 
+  const activeProfile = React.useMemo(
+    () =>
+      resolveBankrollOperationalProfile(comparisonBankroll, {
+        tableMinChip,
+        adaptToBankroll
+      }),
+    [comparisonBankroll, tableMinChip, adaptToBankroll]
+  );
+
   React.useEffect(() => {
     if (activeHistory.length < 6) {
       setComparisonResult(null);
@@ -84,7 +101,9 @@ export const BacktestOptimizationPanel: React.FC = () => {
         comparisonBankroll,
         {
           strategies: activeBaccaratStrategies,
-          sourceMode
+          sourceMode,
+          tableMinChip,
+          adaptToBankroll
         },
         controller.signal
       )
@@ -105,11 +124,11 @@ export const BacktestOptimizationPanel: React.FC = () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [activeHistory, comparisonBankroll, activeBaccaratStrategies, sourceMode]);
+  }, [activeHistory, comparisonBankroll, activeBaccaratStrategies, sourceMode, tableMinChip, adaptToBankroll]);
 
-  const comparisonInitialBet = Math.max(0.01, Number((comparisonBankroll * 0.01).toFixed(2)));
-  const target10Amount = Number((comparisonBankroll * 1.10).toFixed(2));
-  const stopLoss50Amount = Number((comparisonBankroll * 0.50).toFixed(2));
+  const comparisonInitialBet = activeProfile.initialBet;
+  const target10Amount = activeProfile.targetAmount;
+  const stopLoss50Amount = activeProfile.stopLossAmount;
   const capacityPct = Math.min(100, (activeHistory.length / MAX_HISTORY_CAPACITY) * 100);
 
   const recentChips = React.useMemo(() => {
@@ -176,7 +195,7 @@ export const BacktestOptimizationPanel: React.FC = () => {
             <span>Comparativo Automático dos 18 Modos com IA</span>
           </h2>
           <p className="text-xs text-white/60 max-w-3xl leading-relaxed">
-            Coleta automaticamente os resultados inseridos na Mesa Baccarat (até 20.000 rodadas contínuas) e recalcula na hora o backtest dos 18 modos em base 1X com Alvo Meta (+10%) e Stop-Loss (-50%).
+            Coleta automaticamente os resultados inseridos na Mesa Baccarat (até 20.000 rodadas contínuas) e adapta a ficha inicial real, alvo, stop-loss e nível máximo de recuperação ao porte da sua banca e à ficha mínima da mesa.
           </p>
         </div>
 
@@ -202,14 +221,16 @@ export const BacktestOptimizationPanel: React.FC = () => {
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/5 pb-3">
               <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-white">Parâmetros de Comparação (Base 1X)</h3>
+                <h3 className="text-sm font-semibold text-white">Parâmetros Operacionais da Banca</h3>
                 <p className="text-xs text-white/50">
-                  Ficha 1X de 1% da banca · Meta +10% · Stop-Loss -50%
+                  {activeProfile.tierLabel} · Máx. Rec: {activeProfile.maxRecoveryLevels >= 100 ? 'Livre' : `N${activeProfile.maxRecoveryLevels}`}
                 </p>
               </div>
               <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums text-white/75 whitespace-nowrap shrink-0">
-                <span>Ficha 1X:</span>
-                <strong className="text-[#c6a34f]">R$ {comparisonInitialBet.toFixed(2)}</strong>
+                <span>Entrada:</span>
+                <strong className="text-[#c6a34f]">
+                  R$ {comparisonInitialBet.toFixed(2)} ({activeProfile.effectiveEntryPct}%)
+                </strong>
               </div>
             </div>
 
@@ -269,6 +290,64 @@ export const BacktestOptimizationPanel: React.FC = () => {
                 />
               </div>
             </div>
+
+            {/* Real Table Minimum Chip & Bankroll Scaling Mode */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-semibold text-white/60 block">Ficha Mínima da Mesa</span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {TABLE_MIN_CHIP_OPTIONS.map(chip => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => setTableMinChip(chip)}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold font-mono tabular-nums transition-colors cursor-pointer border ${
+                        tableMinChip === chip
+                          ? 'bg-[#c6a34f] text-black border-[#c6a34f]'
+                          : 'bg-black/40 text-white/70 border-white/10 hover:text-white'
+                      }`}
+                    >
+                      R$ {chip.toFixed(2).replace('.', ',')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-semibold text-white/60 block">Escala de Operação</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAdaptToBankroll(true)}
+                    className={`flex-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer border whitespace-nowrap ${
+                      adaptToBankroll
+                        ? 'bg-[#c6a34f] text-black border-[#c6a34f]'
+                        : 'bg-black/40 text-white/70 border-white/10 hover:text-white'
+                    }`}
+                  >
+                    Adaptar à Banca
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAdaptToBankroll(false)}
+                    className={`flex-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer border whitespace-nowrap ${
+                      !adaptToBankroll
+                        ? 'bg-[#c6a34f] text-black border-[#c6a34f]'
+                        : 'bg-black/40 text-white/70 border-white/10 hover:text-white'
+                    }`}
+                  >
+                    Fixo 1%
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {activeProfile.isChipConstrained && (
+              <div className="px-3 py-2 rounded-lg bg-amber-950/50 border border-amber-500/30 text-amber-200 text-[11px] leading-snug">
+                A ficha mínima da mesa (<strong>R$ {tableMinChip.toFixed(2)}</strong>) representa{' '}
+                <strong>{activeProfile.effectiveEntryPct}%</strong> desta banca por entrada, limitando dobras e priorizando modos mais conservadores.
+              </div>
+            )}
 
             {/* Strategy Source Selector */}
             <div className="space-y-2.5 pt-1">
@@ -346,19 +425,25 @@ export const BacktestOptimizationPanel: React.FC = () => {
           {/* Bankroll Target & Stop-Loss Strip */}
           <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/5 text-xs">
             <div>
-              <span className="text-[11px] text-white/45 block">Ficha Base 1X (1%)</span>
+              <span className="text-[11px] text-white/45 block">
+                Entrada Base ({activeProfile.effectiveEntryPct}%)
+              </span>
               <span className="font-mono font-bold text-[#c6a34f] tabular-nums">
                 R$ {comparisonInitialBet.toFixed(2)}
               </span>
             </div>
             <div>
-              <span className="text-[11px] text-white/45 block">Alvo Meta (+10%)</span>
+              <span className="text-[11px] text-white/45 block">
+                Alvo Meta (+{activeProfile.targetPct}%)
+              </span>
               <span className="font-mono font-bold text-emerald-400 tabular-nums">
                 R$ {target10Amount.toFixed(2)}
               </span>
             </div>
             <div>
-              <span className="text-[11px] text-white/45 block">Stop-Loss (-50%)</span>
+              <span className="text-[11px] text-white/45 block">
+                Stop-Loss (-{activeProfile.stopLossPct}%)
+              </span>
               <span className="font-mono font-bold text-red-400 tabular-nums">
                 R$ {stopLoss50Amount.toFixed(2)}
               </span>
@@ -594,7 +679,9 @@ export const BacktestOptimizationPanel: React.FC = () => {
           )}
         </div>
       )}
-      {comparisonResult && comparisonResult.modes.length > 0 && (
+      {comparisonResult && comparisonResult.modes.length > 0 && (() => {
+        const resProfile = comparisonResult.operationalProfile || activeProfile;
+        return (
         <div className="space-y-5">
           {/* KPI Summary Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
@@ -608,19 +695,19 @@ export const BacktestOptimizationPanel: React.FC = () => {
               <div className="text-xs font-mono text-white/65 tabular-nums">
                 Sucesso: <strong className="text-emerald-400">{comparisonResult.bestOverallMode?.positiveRate ?? 0}%</strong>
                 <span aria-hidden="true" className="mx-1.5 text-white/30">·</span>
-                Stop 50%: <strong className="text-red-300">{comparisonResult.bestOverallMode?.stopLossRate ?? 0}%</strong>
+                Stop {resProfile.stopLossPct}%: <strong className="text-red-300">{comparisonResult.bestOverallMode?.stopLossRate ?? 0}%</strong>
               </div>
             </div>
 
             <div className="bg-[#111111] border border-white/10 rounded-2xl p-4 space-y-1.5">
               <span className="text-[11px] font-semibold text-white/55 block">
-                Melhor Meta (+10% Banca)
+                Melhor Meta (+{resProfile.targetPct}% Banca)
               </span>
               <div className="text-base font-bold text-emerald-400 truncate">
                 {comparisonResult.bestFor10Mode?.label || '-'}
               </div>
               <div className="text-xs font-mono text-white/65 tabular-nums">
-                Meta +10%: <strong className="text-emerald-300">{comparisonResult.bestFor10Mode?.winRate10 ?? 0}%</strong>
+                Meta +{resProfile.targetPct}%: <strong className="text-emerald-300">{comparisonResult.bestFor10Mode?.winRate10 ?? 0}%</strong>
                 <span aria-hidden="true" className="mx-1.5 text-white/30">·</span>
                 Máx Rec: N{comparisonResult.bestFor10Mode?.maxRecoveryLevel ?? 0}
               </div>
@@ -628,13 +715,13 @@ export const BacktestOptimizationPanel: React.FC = () => {
 
             <div className="bg-[#111111] border border-white/10 rounded-2xl p-4 space-y-1.5">
               <span className="text-[11px] font-semibold text-white/55 block">
-                Menor Risco (Stop-Loss 50%)
+                Menor Risco (Stop-Loss -{resProfile.stopLossPct}%)
               </span>
               <div className="text-base font-bold text-sky-300 truncate">
                 {comparisonResult.bestLowRiskMode?.label || '-'}
               </div>
               <div className="text-xs font-mono text-white/65 tabular-nums">
-                Stop 50%: <strong className="text-emerald-300">{comparisonResult.bestLowRiskMode?.stopLossRate ?? 0}%</strong>
+                Stop {resProfile.stopLossPct}%: <strong className="text-emerald-300">{comparisonResult.bestLowRiskMode?.stopLossRate ?? 0}%</strong>
                 <span aria-hidden="true" className="mx-1.5 text-white/30">·</span>
                 DD Máx: {comparisonResult.bestLowRiskMode?.maxDrawdownPct ?? 0}%
               </div>
@@ -660,10 +747,10 @@ export const BacktestOptimizationPanel: React.FC = () => {
           <div className="bg-[#111111] border border-white/10 rounded-2xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-white">
-                Ranking Automático dos 18 Modos de Gestão (1X Base)
+                Ranking Automático dos 18 Modos de Gestão ({resProfile.tierLabel})
               </h3>
               <span className="text-xs text-white/50 font-mono tabular-nums">
-                {comparisonResult.sessionsSimulated} sessões · Meta +10% (R$ {comparisonResult.target10Amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}) · Stop-Loss -50% (R$ {comparisonResult.stopLoss50Amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })})
+                {comparisonResult.sessionsSimulated} sessões · Entrada R$ {resProfile.initialBet.toFixed(2)} · Meta +{resProfile.targetPct}% (R$ {comparisonResult.target10Amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}) · Stop-Loss -{resProfile.stopLossPct}% (R$ {comparisonResult.stopLoss50Amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })})
               </span>
             </div>
 
@@ -673,8 +760,8 @@ export const BacktestOptimizationPanel: React.FC = () => {
                   <tr className="bg-black/50 text-[11px] font-semibold text-white/55 border-b border-white/10">
                     <th className="py-3 px-3 text-center">#</th>
                     <th className="py-3 px-4">Modo de Gestão</th>
-                    <th className="py-3 px-3 text-center">% Meta (+10%)</th>
-                    <th className="py-3 px-3 text-center">% Stop-Loss (50%)</th>
+                    <th className="py-3 px-3 text-center">% Meta (+{resProfile.targetPct}%)</th>
+                    <th className="py-3 px-3 text-center">% Stop-Loss (-{resProfile.stopLossPct}%)</th>
                     <th className="py-3 px-3 text-center">% Sucesso</th>
                     <th className="py-3 px-3 text-center">Nível Máx. Rec.</th>
                     <th className="py-3 px-3 text-center">DD Máx.</th>
@@ -767,7 +854,8 @@ export const BacktestOptimizationPanel: React.FC = () => {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       <BulkHistoryImportModal
         isOpen={isImportOpen}
