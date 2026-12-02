@@ -1,5 +1,12 @@
 import { GameResult, ManagementConfig, ManagementMode, GameType } from '../types';
 import { detectRegionalSector, REGIONAL_SECTOR_UNITS } from '../constants';
+import {
+  computeNextDynamicOscarLevel,
+  getOscarGridUnitsForLevel,
+  normalizeSignedRoundNetUnits,
+  OscarGridCycleStatus,
+  roundUnits
+} from './oscarGridUltimateEngine';
 
 export const ALLOWED_CHIPS = [0.10, 0.20, 0.50, 1.00, 2.00, 2.50, 5.00, 10.00, 20.00, 25.00, 50.00, 100.00, 125.00, 200.00, 250.00, 500.00];
 
@@ -139,6 +146,7 @@ export interface ProgressionState {
   dutchBlockRounds?: number;
   dutchBlockProfit?: number;
   labouchereLossSteps?: number;
+  cycleUnitsBalance?: number;
 }
 
 export const getInitialProgressionState = (config: ManagementConfig, positionCount?: number): Required<ProgressionState> => {
@@ -187,7 +195,8 @@ export const getInitialProgressionState = (config: ManagementConfig, positionCou
     systemUnits: 1,
     dutchBlockRounds: 0,
     dutchBlockProfit: 0,
-    labouchereLossSteps: 0
+    labouchereLossSteps: 0,
+    cycleUnitsBalance: 0
   };
 };
 
@@ -313,6 +322,9 @@ export const calculateCumulativeGaleLoss = (
       }
       case ManagementMode.PADOVAN:
         units = padovanSequence[i] || padovanSequence[padovanSequence.length - 1];
+        break;
+      case ManagementMode.OSCAR_GRID_ULTIMATE:
+        units = getOscarGridUnitsForLevel(i + 1);
         break;
       case ManagementMode.LABOUCHERE: {
         if (labList.length === 0) labList = [1, 2, 3];
@@ -481,6 +493,9 @@ export const getManagementLevelSummary = (
       break;
     case ManagementMode.PADOVAN:
       units = padovanSequence[levelsCount] || padovanSequence[padovanSequence.length - 1];
+      break;
+    case ManagementMode.OSCAR_GRID_ULTIMATE:
+      units = getOscarGridUnitsForLevel(levelsCount + 1);
       break;
     case ManagementMode.LABOUCHERE: {
       let labList = (config.customLabouchereSequence && config.customLabouchereSequence.length > 0)
@@ -743,6 +758,7 @@ export const updateProgressionState = (
   let dutchBlockRounds = state.dutchBlockRounds !== undefined ? state.dutchBlockRounds : 0;
   let dutchBlockProfit = state.dutchBlockProfit !== undefined ? state.dutchBlockProfit : 0;
   let labouchereLossSteps = state.labouchereLossSteps !== undefined ? state.labouchereLossSteps : 0;
+  let cycleUnitsBalance = state.cycleUnitsBalance !== undefined ? state.cycleUnitsBalance : 0;
 
   if (runningProfit > maxRunningProfit) {
     maxRunningProfit = runningProfit;
@@ -764,7 +780,8 @@ export const updateProgressionState = (
       systemUnits,
       dutchBlockRounds,
       dutchBlockProfit,
-      labouchereLossSteps
+      labouchereLossSteps,
+      cycleUnitsBalance
     };
   }
 
@@ -1269,6 +1286,35 @@ export const updateProgressionState = (
     }
     consecutiveWins = 0;
   }
+  else if (config.mode === ManagementMode.OSCAR_GRID_ULTIMATE) {
+    // OSCAR GRID ULTIMATE — MODO DINÂMICO (Níveis 1..100, sem reset automático ao atingir >= 0)
+    const unit = sequenceBaseBet > 0 ? sequenceBaseBet : initialBet;
+    const safeUnit = unit > 0 ? unit : 1;
+    const rawNetUnits = roundUnits(effectiveProfit / safeUnit);
+    const unitsBalance = roundUnits(cycleUnitsBalance);
+    const oscarLevel = Math.max(1, Math.min(100, (currentLevel || 0) + 1));
+    const currentHandUnits = getOscarGridUnitsForLevel(oscarLevel);
+    const classificacao = win === false || rawNetUnits < -1e-6 ? 'LOSS' : 'WIN';
+    const prevStatus: OscarGridCycleStatus =
+      unitsBalance < -1e-6 ? 'EM RECUPERAÇÃO' : (oscarLevel > 1 || unitsBalance > 1e-6 ? 'ATIVO / POSITIVO' : 'CICLO LIMPO');
+    const signedNet = normalizeSignedRoundNetUnits(classificacao, rawNetUnits, currentHandUnits);
+
+    const { nextLevel, nextSaldo } = computeNextDynamicOscarLevel({
+      levelBefore: oscarLevel,
+      saldoBefore: unitsBalance,
+      prevStatus,
+      signedNetDelta: signedNet,
+      classificacao
+    });
+
+    cycleUnitsBalance = nextSaldo;
+    cycleProfit = safeRoundMoney(nextSaldo * safeUnit);
+    cycleLoss = nextSaldo < -1e-6 ? safeRoundMoney(Math.abs(nextSaldo) * safeUnit) : 0;
+    currentLevel = nextLevel - 1;
+    const nextUnits = getOscarGridUnitsForLevel(nextLevel);
+    currentBet = (currentLevel === 0 && nextSaldo === 0 ? initialBet : unit) * nextUnits;
+    consecutiveWins = 0;
+  }
 
   const preserveFractionalPrecision =
     config.mode === ManagementMode.SOROS ||
@@ -1301,7 +1347,8 @@ export const updateProgressionState = (
     systemUnits,
     dutchBlockRounds,
     dutchBlockProfit,
-    labouchereLossSteps
+    labouchereLossSteps,
+    cycleUnitsBalance
   };
 };
 
@@ -1336,9 +1383,25 @@ export const getDynamicBetAndState = (
   }
   state.sequenceBaseBet = initialBet;
 
+  const oscarResets =
+    config.mode === ManagementMode.OSCAR_GRID_ULTIMATE && Array.isArray(config.oscarCycleResetTimestamps)
+      ? [...config.oscarCycleResetTimestamps].filter(Number.isFinite).sort((a, b) => a - b)
+      : [];
+  let resetIdx = 0;
+
   // Chronological order (oldest first) without allocating a reversed copy
   for (let i = history.length - 1; i >= 0; i--) {
     const h = history[i];
+    const roundTs = Number(h.timestamp || 0);
+    while (resetIdx < oscarResets.length && roundTs >= oscarResets[resetIdx]) {
+      state = {
+        ...getInitialProgressionState(config, positionCount),
+        currentBetSize: initialBet,
+        sequenceBaseBet: initialBet
+      };
+      resetIdx += 1;
+    }
+
     let win = h.isWin;
     if (win === undefined && h.profit !== undefined && h.profit < 0) {
       win = false;
@@ -1360,6 +1423,15 @@ export const getDynamicBetAndState = (
       initialChip,
       targetPayoutRatio
     );
+  }
+
+  while (resetIdx < oscarResets.length) {
+    state = {
+      ...getInitialProgressionState(config, positionCount),
+      currentBetSize: initialBet,
+      sequenceBaseBet: initialBet
+    };
+    resetIdx += 1;
   }
 
   return state;
@@ -1519,6 +1591,9 @@ export const calculateStopLossForLossSequence = (
       }
       case ManagementMode.PADOVAN:
         units = padovanSequence[i - 1] || padovanSequence[padovanSequence.length - 1];
+        break;
+      case ManagementMode.OSCAR_GRID_ULTIMATE:
+        units = getOscarGridUnitsForLevel(i);
         break;
       case ManagementMode.LABOUCHERE: {
         if (labList.length === 0) labList = [1, 2, 3];

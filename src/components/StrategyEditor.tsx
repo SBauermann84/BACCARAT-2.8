@@ -2754,6 +2754,7 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                     <option value={ManagementMode.STAR_2_0}>Star 2-0 (Recuperação agressiva)</option>
                     <option value={ManagementMode.DUTCH}>Dutch (Alavancagem holandesa)</option>
                     <option value={ManagementMode.PADOVAN}>Padovan (Sequência plástica 1,1,1,2,2,3,4,5...)</option>
+                    <option value={ManagementMode.OSCAR_GRID_ULTIMATE}>Oscar Grid Ultimate (Modo Dinâmico 1–100)</option>
                   </select>
 
                   {/* Informação explicativa sobre a progressão selecionada */}
@@ -2776,6 +2777,7 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                     {progressionMode === ManagementMode.STAR_2_0 && "Sistema Star de transição rápida para recuperação dinâmica de perdas."}
                     {progressionMode === ManagementMode.DUTCH && "Blocos de 3 apostas na progressão ímpar [1, 3, 5, 7, 9...]; avança se o bloco fechar negativo e reseta ao base no positivo."}
                     {progressionMode === ManagementMode.PADOVAN && "Sequência matemática de crescimento mais suave que Fibonacci (1, 1, 1, 2, 2, 3, 4, 5, 7, 9...)."}
+                    {progressionMode === ManagementMode.OSCAR_GRID_ULTIMATE && "Modo Dinâmico de 1 a 100 níveis [1,1,2,3,5,7,10...]: varia o nível conforme déficit/ganho líquido real e mantém o ciclo ativo mesmo positivo até reset explícito."}
                   </div>
                 </div>
               </div>

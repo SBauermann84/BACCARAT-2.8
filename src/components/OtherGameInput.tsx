@@ -1,6 +1,7 @@
 import React from 'react';
 import { GameType, GameResult, ManagementConfig, ManagementMode, RiskProfile } from '../types';
 import { getDynamicBetAndState, updateProgressionState, getProtectionUnitsForConfig, safeRoundMoney, ProgressionState } from '../engines/progressionEngine';
+import { getOscarGridUnitsForLevel } from '../engines/oscarGridUltimateEngine';
 import { Sparkles, ArrowRight, Shield, ShieldAlert, Undo2, RefreshCw, Check, ChevronLeft, ChevronRight } from 'lucide-react';
 import BaccaratRoadmaps from './BaccaratRoadmaps';
 import { useTranslation } from '../locales/translations';
@@ -121,6 +122,7 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
       case ManagementMode.SISTEMA_2U_REC1: return 'Sistema +2U / -1U';
       case ManagementMode.D_ALEMBERT: return "D'Alembert";
       case ManagementMode.NIVEL_FIXO_RECUPERACAO: return 'NFR84';
+      case ManagementMode.OSCAR_GRID_ULTIMATE: return 'Oscar Grid Ultimate';
       default: return 'Gestão de Mão';
     }
   };
@@ -194,7 +196,9 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
                 </p>
                 {currentState.currentLevel > 0 && (
                   <span className="bg-red-500/20 text-red-400 text-[9px] px-1.5 py-0.5 rounded font-black tracking-widest uppercase border border-red-500/30 animate-pulse">
-                    GALE G{currentState.currentLevel}
+                    {config.mode === ManagementMode.OSCAR_GRID_ULTIMATE
+                      ? `NÍVEL ${currentState.currentLevel + 1}/100 (${getOscarGridUnitsForLevel(currentState.currentLevel + 1)}u)`
+                      : `GALE G${currentState.currentLevel}`}
                   </span>
                 )}
                 {isRecoveryContinuation && (
@@ -211,7 +215,12 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
                     : `Operação Direta no Alvo ${resolvedEntry}`}
               </h5>
               <p className="text-xs md:text-[13px] text-zinc-300 mt-1 font-medium">
-                {currentState.currentLevel === 0 ? (
+                {config.mode === ManagementMode.OSCAR_GRID_ULTIMATE ? (
+                  <>
+                    Nível {currentState.currentLevel + 1}/100 ({getOscarGridUnitsForLevel(currentState.currentLevel + 1)}u): Apostar{' '}
+                    <strong className="text-[#c6a34f] font-mono font-black text-base">R$ {currentBet.toFixed(2)}</strong> na casa:{' '}
+                  </>
+                ) : currentState.currentLevel === 0 ? (
                   <>
                     Entrada G0: Apostar{' '}
                     <strong className="text-[#c6a34f] font-mono font-black text-base">R$ {currentBet.toFixed(2)}</strong> na casa:{' '}
@@ -234,7 +243,9 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
             <span className="text-lg font-mono font-black text-emerald-400">
               {activeSignal && manualTarget === 'AUTO'
                 ? `${activeSignal.confidence}%`
-                : `G${currentState.currentLevel}`}
+                : (config.mode === ManagementMode.OSCAR_GRID_ULTIMATE
+                    ? `N${currentState.currentLevel + 1}`
+                    : `G${currentState.currentLevel}`)}
             </span>
           </div>
         </div>
@@ -290,7 +301,9 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
         <div className="flex justify-between items-center mb-3">
           <h3 className="text-xs font-black uppercase tracking-widest text-[#c6a34f]">Entrada Rápida de Rodadas</h3>
           <span className="text-[11px] text-zinc-400 font-bold uppercase">
-            {hasActiveBetTarget ? `Apostando em ${resolvedEntry} • G${currentState.currentLevel}` : 'Selecione o resultado'}
+            {hasActiveBetTarget
+              ? `Apostando em ${resolvedEntry} • ${config.mode === ManagementMode.OSCAR_GRID_ULTIMATE ? `N${currentState.currentLevel + 1}` : `G${currentState.currentLevel}`}`
+              : 'Selecione o resultado'}
           </span>
         </div>
         
@@ -380,6 +393,9 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
               {config.mode === ManagementMode.SISTEMA_2U_REC1 && 'Reduz -1U da entrada (mínimo 1U).'}
               {config.mode === ManagementMode.D_ALEMBERT && 'Desce -1U (mínimo 1U).'}
               {config.mode === ManagementMode.NIVEL_FIXO_RECUPERACAO && 'Se zerou o prejuízo do ciclo, reseta para G0; senão mantém o mesmo nível (NFR84).'}
+              {config.mode === ManagementMode.OSCAR_GRID_ULTIMATE && ((currentState.cycleUnitsBalance || 0) < -1e-6
+                ? 'Soma líquido real no ciclo: reduz nível proporcionalmente ao déficit se < 0; se ≥ 0 mantém ciclo ATIVO / POSITIVO sem reset forçado.'
+                : 'Soma líquido real no ciclo e mantém ciclo ATIVO / POSITIVO sem reset automático.')}
             </p>
           </div>
 
@@ -407,6 +423,7 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
               {config.mode === ManagementMode.SISTEMA_2U_REC1 && 'Sobe +2U na escala.'}
               {config.mode === ManagementMode.D_ALEMBERT && 'Sobe +1U.'}
               {config.mode === ManagementMode.NIVEL_FIXO_RECUPERACAO && 'Avança para o próximo nível (G0 ➔ G1 ➔ G2... NFR84).'}
+              {config.mode === ManagementMode.OSCAR_GRID_ULTIMATE && 'Acumula líquido negativo e avança dinamicamente (+1 ou +2 níveis conforme déficit) na escada [1,1,2,3,5,7,10...] até Nível 100.'}
             </p>
           </div>
         </div>

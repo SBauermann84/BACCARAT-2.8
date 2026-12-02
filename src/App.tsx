@@ -38,6 +38,8 @@ import { OverlayWidget } from './components/OverlayWidget';
 import { SessionSummaryReport } from './components/SessionSummaryReport';
 import { QuickManagementBar } from './components/QuickManagementBar';
 import { BacktestOptimizationPanel } from './components/BacktestOptimizationPanel';
+import { OscarGridUltimatePanel } from './components/OscarGridUltimatePanel';
+import { getOscarGridUnitsForLevel } from './engines/oscarGridUltimateEngine';
 
 const DecimalCommaInput = ({ 
   value, 
@@ -93,6 +95,8 @@ const DecimalCommaInput = ({
   );
 };
 
+const EMPTY_GAME_RESULTS: GameResult[] = [];
+
 export default function App() {
   const [activeTab, setActiveTab] = React.useState<string>(() => {
     const store = useAppStore.getState();
@@ -134,8 +138,6 @@ export default function App() {
     setEditingStrategyId,
     historyRoulette,
     historyBaccarat,
-    backtestHistoryRoulette,
-    backtestHistoryBaccarat,
     resetHistory,
     resetBacktestHistory,
     seedHistory,
@@ -168,8 +170,6 @@ export default function App() {
       setEditingStrategyId: state.setEditingStrategyId,
       historyRoulette: state.historyRoulette,
       historyBaccarat: state.historyBaccarat,
-      backtestHistoryRoulette: state.backtestHistoryRoulette,
-      backtestHistoryBaccarat: state.backtestHistoryBaccarat,
       resetHistory: state.resetHistory,
       resetBacktestHistory: state.resetBacktestHistory,
       seedHistory: state.seedHistory,
@@ -179,6 +179,11 @@ export default function App() {
       masterReset: state.masterReset,
       loadDailyStats: state.loadDailyStats
     }))
+  );
+
+  // Only subscribe App.tsx to the 20k collector while viewing the Estratégias tab so live clicks don't re-render App.tsx redundantly
+  const backtestHistoryBaccarat = useAppStore((state) =>
+    activeTab === 'strategies' ? state.backtestHistoryBaccarat : EMPTY_GAME_RESULTS
   );
 
   React.useEffect(() => {
@@ -371,7 +376,7 @@ export default function App() {
   const [importOrderAsc, setImportOrderAsc] = React.useState<boolean>(true);
   const [clearBeforeImport, setClearBeforeImport] = React.useState<boolean>(true);
 
-  const [analyticsSubTab, setAnalyticsSubTab] = React.useState<'action' | 'trends' | 'distribution' | 'heatmap' | 'baccarat_mining'>('baccarat_mining');
+  const [analyticsSubTab, setAnalyticsSubTab] = React.useState<'action' | 'trends' | 'distribution' | 'heatmap' | 'baccarat_mining' | 'oscar_grid'>('baccarat_mining');
   const [rightSideSubTab, setRightSideSubTab] = React.useState<'history' | 'signals'>('history');
 
   const [selectedBacktestStrategyIdsRoulette, setSelectedBacktestStrategyIdsRoulette] = React.useState<string[]>(() => {
@@ -577,6 +582,8 @@ export default function App() {
       } else if (mode === ManagementMode.PADOVAN) {
         const padovanMultiplier = i < padovanSequence.length ? padovanSequence[i] : padovanSequence[padovanSequence.length - 1];
         individualBetSize = effectiveChip * padovanMultiplier;
+      } else if (mode === ManagementMode.OSCAR_GRID_ULTIMATE) {
+        individualBetSize = effectiveChip * getOscarGridUnitsForLevel(i + 1);
       } else {
         // FIXED, OSCARS_GRIND (stays 1U on losses)
         individualBetSize = effectiveChip;
@@ -960,13 +967,13 @@ export default function App() {
         .catch(() => {
           // Ignore aborted runs
         });
-    }, 20);
+    }, 80);
 
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [activeTab, backtestHistoryBaccarat, historyBaccarat, strategiesBaccarat, strategies, bankroll.initialBalance]);
+  }, [activeTab, backtestHistoryBaccarat, historyBaccarat, strategiesBaccarat, bankroll.initialBalance]);
 
   // Synchronous memoized performance mapper (eliminates redundant second render cycle on every click)
   const evaluatedStrategies = React.useMemo(() => {
@@ -1274,9 +1281,9 @@ export default function App() {
     }
   }, [activeTab, setGameType, isGameTab]);
 
-  // Reset analyticsSubTab to 'action' on currentGameType change
+  // Default analyticsSubTab to 'baccarat_mining' for Baccarat so Completo mode opens Mineração AI directly
   React.useEffect(() => {
-    setAnalyticsSubTab('action');
+    setAnalyticsSubTab(currentGameType === GameType.BACCARAT ? 'baccarat_mining' : 'action');
   }, [currentGameType]);
 
   const winRate = React.useMemo(() => {
@@ -1300,6 +1307,7 @@ export default function App() {
     state.currentLevel > 0 ||
     state.consecutiveWins > 0 ||
     (state.cycleProfit || 0) < -0.001 ||
+    (state.cycleUnitsBalance || 0) < -1e-6 ||
     (state.cycleLoss || 0) > 0.001 ||
     (state.systemUnits || 1) > 1 ||
     (state.dutchBlockRounds || 0) > 0 ||
@@ -1367,9 +1375,21 @@ export default function App() {
     const mgmt = bankroll.management;
     let progState = mgmt ? getInitialProgressionState(mgmt, 1) : null;
 
+    const oscarResets =
+      mgmt?.mode === ManagementMode.OSCAR_GRID_ULTIMATE && Array.isArray(mgmt.oscarCycleResetTimestamps)
+        ? [...mgmt.oscarCycleResetTimestamps].filter(Number.isFinite).sort((a, b) => a - b)
+        : [];
+    let resetIdx = 0;
+
     // Iterate backwards (chronological order: oldest first) without allocating a reversed array copy
     for (let i = len - 1; i >= 0; i--) {
       const h = filteredHistory[i];
+      const roundTs = Number(h.timestamp || 0);
+      while (resetIdx < oscarResets.length && mgmt && roundTs >= oscarResets[resetIdx]) {
+        progState = getInitialProgressionState(mgmt, 1);
+        resetIdx += 1;
+      }
+
       const hProfit = h.profit || 0;
       profit += hProfit;
       scoreSum += (h.score || 0);
@@ -1968,7 +1988,10 @@ export default function App() {
     const limit = backtestGameType === GameType.ROULETTE 
       ? (settings.backtestLimitRoulette ?? settings.backtestLimit ?? 20000)
       : (settings.backtestLimitBaccarat ?? settings.backtestLimit ?? 20000);
-    const historyData = backtestGameType === GameType.ROULETTE ? backtestHistoryRoulette : backtestHistoryBaccarat;
+    const latestStore = useAppStore.getState();
+    const historyData = backtestGameType === GameType.ROULETTE
+      ? latestStore.backtestHistoryRoulette
+      : latestStore.backtestHistoryBaccarat;
     const data = (historyData || []).slice(0, limit);
     
     if (data.length === 0) {
@@ -2172,7 +2195,7 @@ export default function App() {
     }, 100);
   };
 
-  const handleResult = (val: any) => {
+  const handleResult = async (val: any) => {
     // Check date transition BEFORE inserting a new round so today's first result is never erased
     const preCheckStore = useAppStore.getState();
     const todayDate = new Date().toLocaleDateString('sv-SE');
@@ -2188,7 +2211,7 @@ export default function App() {
       if (!hasPreviousDayOps) {
         useAppStore.setState({ activeOperationalDateBaccarat: todayDate });
       } else {
-        preCheckStore.checkAndTriggerAutoDayTransition(currentGameType);
+        await preCheckStore.checkAndTriggerAutoDayTransition(currentGameType);
       }
     }
 
@@ -2358,14 +2381,17 @@ export default function App() {
         const formattedCurrency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: freshBankroll.currency || 'BRL' }).format(newBalance);
         const formattedPeak = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: freshBankroll.currency || 'BRL' }).format(peakBalance);
 
+        const isOscarDynamic = freshBankroll.management.mode === ManagementMode.OSCAR_GRID_ULTIMATE;
         const recoveryAlert: BacktestAlert = {
           id: Math.random().toString(36).substring(2, 11),
-          strategyName: "Recuperação Automática Concluída!",
+          strategyName: isOscarDynamic ? "Ciclo Positivo no Modo Dinâmico!" : "Recuperação Automática Concluída!",
           winRate: 100,
           gameType: currentGameType,
           timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
           type: 'success',
-          message: `Saldo recuperado com sucesso para ${formattedCurrency} (Pico anterior: ${formattedPeak}). Aposta de entrada restaurada para o valor inicial.`
+          message: isOscarDynamic
+            ? `Saldo recuperado para ${formattedCurrency} (Pico anterior: ${formattedPeak}). Ciclo permanece ATIVO / POSITIVO até comando explícito de reset.`
+            : `Saldo recuperado com sucesso para ${formattedCurrency} (Pico anterior: ${formattedPeak}). Aposta de entrada restaurada para o valor inicial.`
         };
         setBacktestAlerts([recoveryAlert]);
       }
@@ -2401,7 +2427,11 @@ export default function App() {
 
       const adaptiveUpdatedIds = new Set(adaptiveResult.newStrategies.map(s => s.id));
       const stratsToBacktest = freshStrategiesForGame.filter(
-        s => s.gameType === currentGameType && !adaptiveUpdatedIds.has(s.id) && !(isAdaptiveIAEnabled && s.id.startsWith('adaptive-'))
+        s =>
+          s.gameType === currentGameType &&
+          !s.id.startsWith('mined-baccarat-') &&
+          !adaptiveUpdatedIds.has(s.id) &&
+          !(isAdaptiveIAEnabled && s.id.startsWith('adaptive-'))
       );
 
       const customManagement = {
@@ -2486,11 +2516,11 @@ export default function App() {
             }
           });
           const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - sliceStart;
-          if (elapsed >= 8) break;
+          if (elapsed >= 5) break;
         }
 
         if (chunkIdx < stratsToBacktest.length) {
-          calibrationChunkTimeoutRef.current = setTimeout(processChunk, 0);
+          calibrationChunkTimeoutRef.current = setTimeout(processChunk, 16);
         } else {
           calibrationChunkTimeoutRef.current = null;
           finalizeCalibration();
@@ -2499,11 +2529,11 @@ export default function App() {
 
       // Yield a macrotask after adaptive analysis so UI stays <16ms responsive
       if (stratsToBacktest.length > 0) {
-        calibrationChunkTimeoutRef.current = setTimeout(processChunk, 0);
+        calibrationChunkTimeoutRef.current = setTimeout(processChunk, 16);
       } else {
         finalizeCalibration();
       }
-    }, 400);
+    }, 450);
 
     // Check if maxDailyRounds is reached after adding the result
     const latestStoreState = useAppStore.getState();
@@ -2768,6 +2798,20 @@ export default function App() {
                             </button>
                           </>
                         )}
+
+                        {bankroll.management.mode === ManagementMode.OSCAR_GRID_ULTIMATE && (
+                          <button
+                            type="button"
+                            onClick={() => setAnalyticsSubTab('oscar_grid')}
+                            className={`px-3 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                              analyticsSubTab === 'oscar_grid'
+                                ? 'bg-[#c6a34f] text-black shadow-md'
+                                : 'text-[#c6a34f] bg-[#c6a34f]/10 border border-[#c6a34f]/30 hover:bg-[#c6a34f]/20'
+                            }`}
+                          >
+                            <Layers size={13} /> Oscar Grid (1–100)
+                          </button>
+                        )}
                       </div>
 
                       {filteredHistory.length === 0 && (
@@ -2775,6 +2819,26 @@ export default function App() {
                           ● Lance mãos para liberar análises
                         </span>
                       )}
+                    </div>
+                  )}
+
+                  {!isCompactMode && bankroll.management.mode === ManagementMode.OSCAR_GRID_ULTIMATE && analyticsSubTab === 'oscar_grid' && (
+                    <div className="animate-in fade-in duration-300">
+                      <OscarGridUltimatePanel
+                        history={filteredHistory}
+                        unidadeBase={bankroll.management.minChip || bankroll.management.initialBet || 1}
+                        compact
+                        cycleResetTimestamps={bankroll.management.oscarCycleResetTimestamps}
+                        onResetCycle={() => updateBankroll({
+                          management: {
+                            ...bankroll.management,
+                            oscarCycleResetTimestamps: [
+                              ...(bankroll.management.oscarCycleResetTimestamps || []),
+                              Date.now()
+                            ]
+                          }
+                        }, currentGameType)}
+                      />
                     </div>
                   )}
 
@@ -4561,6 +4625,25 @@ export default function App() {
                       }, currentGameType)}
                     />
                  </div>
+
+                 {bankroll.management.mode === ManagementMode.OSCAR_GRID_ULTIMATE && (
+                   <div className="mb-6">
+                     <OscarGridUltimatePanel
+                       history={filteredHistory}
+                       unidadeBase={bankroll.management.minChip || bankroll.management.initialBet || 1}
+                       cycleResetTimestamps={bankroll.management.oscarCycleResetTimestamps}
+                       onResetCycle={() => updateBankroll({
+                         management: {
+                           ...bankroll.management,
+                           oscarCycleResetTimestamps: [
+                             ...(bankroll.management.oscarCycleResetTimestamps || []),
+                             Date.now()
+                           ]
+                         }
+                       }, currentGameType)}
+                     />
+                   </div>
+                 )}
               </div>
             </div>
           </div>

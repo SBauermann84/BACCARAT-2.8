@@ -37,7 +37,8 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
     { id: ManagementMode.REVERSE_MARTINGALE, label: 'Martingale Reverso', desc: 'Dobra no Win até limite de níveis | Loss reseta.' },
     { id: ManagementMode.SYSTEM_1326, label: 'Sistema 1-3-2-6', desc: 'Ciclo positivo [1, 3, 2, 6] no Win | Loss reseta.' },
     { id: ManagementMode.KELLY_CRITERION, label: 'Critério de Kelly', desc: 'Fração dinâmica (2%) baseada na banca atual.' },
-    { id: ManagementMode.NIVEL_FIXO_RECUPERACAO, label: 'NFR84', desc: 'Sobe nível no Loss. Mantém nível no Win se saldo for negativo. Reseta ao recuperar.' }
+    { id: ManagementMode.NIVEL_FIXO_RECUPERACAO, label: 'NFR84', desc: 'Sobe nível no Loss. Mantém nível no Win se saldo for negativo. Reseta ao recuperar.' },
+    { id: ManagementMode.OSCAR_GRID_ULTIMATE, label: 'Oscar Grid Ultimate (1–100)', desc: 'Modo Dinâmico até 100 níveis: variação proporcional ao déficit/ganho, sem reset automático.' }
   ];
 
   const guideData = {
@@ -220,6 +221,16 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
       pros: 'A taxa de crescimento da sequência de Padovan (limite radiante ~1,32) é significativamente menor que a de Fibonacci (~1,618) e Martingale (2,0), protegendo a banca muito mais tempo.',
       contras: 'Por subir de forma mais lenta, exige vitórias consistentes para absorver sequências muito longas de derrotas acumuladas.',
       example: 'Aposta 1U (perde) -> 1U (perde) -> 1U (perde) -> 2U (perde) -> 2U (perde) -> 3U (ganha!). O risco do aumento por derrota é extremamente baixo.'
+    },
+    [ManagementMode.OSCAR_GRID_ULTIMATE]: {
+      name: 'OSCAR GRID ULTIMATE — Modo Dinâmico (Bacará)',
+      risk: 'Baixo-Médio',
+      riskColor: 'text-emerald-400 bg-emerald-400/10 border-emerald-400/20',
+      objective: 'Progressão dinâmica de recuperação em até 100 níveis baseada no resultado líquido real do ciclo, sem reset forçado ao positivar.',
+      howItWorks: 'Controla exclusivamente a progressão em unidades na escada [1, 1, 2, 3, 5, 7, 10, 13, 17, 21...] até o Nível 100. Em LOSS, acumula o líquido negativo e avança dinamicamente (+1 ou +2 níveis quando o déficit superar 2x a mão atual). Em WIN com saldo ainda negativo, reduz o nível proporcionalmente à redução do déficit. Quando o saldo atinge ≥ 0, não força reset automático: passa para ATIVO / POSITIVO e ajusta o nível de forma controlada até comando explícito de RESET_CICLO. Em Push ou Sem Aposta (NB), nível e saldo permanecem intactos.',
+      pros: 'Adapta o ritmo de recuperação ao déficit real (respeitando Banker 0,95:1, Player 1:1 e Tie 8:1), preserva histórico integral de ciclos/operações e evita resets prematuros.',
+      contras: 'Exige definição clara de unidade-base e comando manual de novo ciclo quando desejar reiniciar a contagem.',
+      example: 'Sequência de perdas acumula déficit e escala dinamicamente; vitórias reduzem o nível proporcionalmente até atingir ATIVO / POSITIVO, mantendo o ciclo ativo até Reset explícito.'
     }
   };
 

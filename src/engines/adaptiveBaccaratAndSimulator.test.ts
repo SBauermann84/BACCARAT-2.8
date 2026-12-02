@@ -147,7 +147,7 @@ test('runManagementModesComparison evaluates all 18 modes with 1% initial bet an
   assert.equal(summary.initialBet, 10);
   assert.equal(summary.target10Amount, 1100);
   assert.equal(summary.stopLoss50Amount, 500);
-  assert.equal(summary.modes.length, 18);
+  assert.equal(summary.modes.length, Object.values(ManagementMode).length);
   assert.ok(summary.bestOverallMode !== null);
   assert.ok(summary.bestLowRiskMode !== null);
 
@@ -280,7 +280,7 @@ test('runManagementModesComparison evaluates created strategies, 20,000 rounds, 
   assert.equal(createdOnlySummary.historyCount, 20000);
   assert.equal(createdOnlySummary.stopLoss50Amount, 500);
   assert.equal(createdOnlySummary.target10Amount, 1100);
-  assert.equal(createdOnlySummary.modes.length, 18);
+  assert.equal(createdOnlySummary.modes.length, Object.values(ManagementMode).length);
   assert.equal(createdOnlySummary.sourceMode, 'CREATED_STRATEGIES');
   assert.ok(createdOnlySummary.signalsAnalyzed > 1000, 'Should emit signals from created strategy across 20k rounds');
   assert.ok(createdOnlySummary.strategySummaries.some(s => s.id === 'custom-user-pb' && s.totalEntries > 0));
@@ -300,7 +300,7 @@ test('runManagementModesComparison evaluates created strategies, 20,000 rounds, 
   assert.equal(specificSummary.stopLoss50Amount, 250);
   assert.equal(specificSummary.target10Amount, 550);
   assert.equal(specificSummary.sourceMode, 'custom-user-pb');
-  assert.equal(specificSummary.modes.length, 18);
+  assert.equal(specificSummary.modes.length, Object.values(ManagementMode).length);
 
   // Martingale doubles cleanly from 1X unit (2^level) purely without multiplier config
   const pureMgCfg: ManagementConfig = {
@@ -600,7 +600,7 @@ test('baccaratPatternMiningEngine ROI, statsEngine normalization, trendAnalysisE
   });
   const elapsedMs = Date.now() - t0;
   assert.equal(summary5k.historyCount, 5000);
-  assert.equal(summary5k.modes.length, 18);
+  assert.equal(summary5k.modes.length, Object.values(ManagementMode).length);
   assert.ok(summary5k.strategySummaries.length > 0, 'Mined strategies should record occurrences');
   assert.ok(elapsedMs < 3000, `5,000-round comparison with all mined road strategies must stay fast, took ${elapsedMs}ms`);
 });
@@ -773,7 +773,7 @@ test('runManagementModesComparison handles 20,000 rounds + 75 active strategies 
   });
   const elapsedMs = Date.now() - t0;
 
-  assert.equal(syncSummary.modes.length, 18, 'Should evaluate all 18 management modes');
+  assert.equal(syncSummary.modes.length, Object.values(ManagementMode).length, 'Should evaluate all management modes');
   assert.ok(syncSummary.bestOverallMode, 'Should pick a best overall management mode');
   assert.ok(
     Array.isArray(syncSummary.strategySummaries) && syncSummary.strategySummaries.length > 0,
@@ -1071,6 +1071,79 @@ test('seedBacktestHistory imports exclusively into 18 Modos IA without altering 
 
   useAppStore.getState().resetHistory(GameType.BACCARAT);
   useAppStore.getState().resetBacktestHistory(GameType.BACCARAT);
+});
+
+test('resetBacktestHistory clears only 18 Modos IA collector and storage without resetting live Mesa Baccarat balance or roadmaps', async () => {
+  const mem = new Map<string, string>();
+  const origLocalStorage = (globalThis as any).localStorage;
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => { mem.set(k, String(v)); },
+    removeItem: (k: string) => { mem.delete(k); },
+    clear: () => { mem.clear(); },
+    key: (i: number) => Array.from(mem.keys())[i] ?? null,
+    get length() { return mem.size; }
+  };
+
+  try {
+    const { useAppStore } = await import('../store/useAppStore');
+    const { safeStorage } = await import('../utils/safeStorage');
+
+    useAppStore.getState().resetHistory(GameType.BACCARAT);
+    useAppStore.getState().resetBacktestHistory(GameType.BACCARAT);
+
+    const now = Date.now();
+    const initialBal = useAppStore.getState().bankrollBaccarat.initialBalance || 1000;
+    const targetLiveBal = Number((initialBal - 25).toFixed(2));
+
+    useAppStore.getState().addResult(
+      {
+        id: 'live-preserve-1',
+        gameType: GameType.BACCARAT,
+        result: 'B',
+        timestamp: now,
+        sessionId: 'live-sess',
+        metadata: { betTarget: 'PLAYER', betSize: 25 },
+        isWin: false,
+        profit: -25,
+        betSize: 25
+      },
+      { bankrollBalance: targetLiveBal }
+    );
+
+    // Import extra rounds into 18 Modos IA collector (flushes casino-ai-backtest-history-v1 synchronously)
+    const bulk: GameResult[] = Array.from({ length: 20 }, (_, i) => ({
+      id: `imp-clear-${i}`,
+      gameType: GameType.BACCARAT,
+      result: i % 2 === 0 ? 'P' : 'B',
+      timestamp: now - (20 - i) * 1000,
+      sessionId: 'bulk-import',
+      metadata: {}
+    }));
+    useAppStore.getState().seedBacktestHistory(bulk);
+
+    assert.equal(useAppStore.getState().backtestHistoryBaccarat.length, 21);
+    assert.ok(safeStorage.getItem('casino-ai-backtest-history-v1'), '20k collector storage should exist before clear');
+
+    // Clear 18 Modos IA base
+    useAppStore.getState().resetBacktestHistory(GameType.BACCARAT);
+
+    const afterClear = useAppStore.getState();
+    assert.equal(afterClear.backtestHistoryBaccarat.length, 0, '18 Modos IA collector must be emptied');
+    assert.equal(safeStorage.getItem('casino-ai-backtest-history-v1'), null, '20k collector storage must be removed immediately');
+    assert.equal(afterClear.bankrollBaccarat.balance, targetLiveBal, 'Mesa Baccarat balance must NOT be reset when clearing 18 Modos IA');
+    assert.equal(afterClear.historyBaccarat.length, 1, 'Mesa Baccarat live rounds must remain intact');
+    assert.equal(afterClear.historyBaccarat[0].id, 'live-preserve-1');
+
+    useAppStore.getState().resetHistory(GameType.BACCARAT);
+    useAppStore.getState().resetBacktestHistory(GameType.BACCARAT);
+  } finally {
+    if (origLocalStorage === undefined) {
+      delete (globalThis as any).localStorage;
+    } else {
+      (globalThis as any).localStorage = origLocalStorage;
+    }
+  }
 });
 
 

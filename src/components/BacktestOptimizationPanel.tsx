@@ -19,6 +19,9 @@ import { safeStorage } from '../utils/safeStorage';
 const MAX_HISTORY_CAPACITY = 20000;
 const TABLE_MIN_CHIP_OPTIONS = [0.5, 1, 2.5, 5, 10];
 const MODES18_MIN_CHIP_STORAGE_KEY = 'modes18_tableMinChip_v1';
+const MODES18_BANKROLL_STORAGE_KEY = 'modes18_comparisonBankroll_v1';
+const MODES18_ADAPT_STORAGE_KEY = 'modes18_adaptToBankroll_v1';
+const MODES18_SOURCE_MODE_STORAGE_KEY = 'modes18_sourceMode_v1';
 
 export const BacktestOptimizationPanel: React.FC = () => {
   const {
@@ -41,8 +44,14 @@ export const BacktestOptimizationPanel: React.FC = () => {
     }))
   );
 
-  const [comparisonBankroll, setComparisonBankroll] = React.useState<number>(1000);
-  const [comparisonBankrollInput, setComparisonBankrollInput] = React.useState<string>('1000');
+  const [comparisonBankroll, setComparisonBankroll] = React.useState<number>(() => {
+    const raw = Number(safeStorage.getItem(MODES18_BANKROLL_STORAGE_KEY));
+    return Number.isFinite(raw) && raw >= 10 ? raw : 1000;
+  });
+  const [comparisonBankrollInput, setComparisonBankrollInput] = React.useState<string>(() => {
+    const raw = Number(safeStorage.getItem(MODES18_BANKROLL_STORAGE_KEY));
+    return String(Number.isFinite(raw) && raw >= 10 ? raw : 1000);
+  });
   const [tableMinChip, setTableMinChip] = React.useState<number>(() => {
     const raw = Number(safeStorage.getItem(MODES18_MIN_CHIP_STORAGE_KEY));
     return Number.isFinite(raw) && raw >= 0.5 ? raw : 1;
@@ -53,8 +62,29 @@ export const BacktestOptimizationPanel: React.FC = () => {
     setTableMinChip(safeChip);
     safeStorage.setItem(MODES18_MIN_CHIP_STORAGE_KEY, String(safeChip));
   }, []);
-  const [adaptToBankroll, setAdaptToBankroll] = React.useState<boolean>(true);
-  const [sourceMode, setSourceMode] = React.useState<string>('COMBINED');
+  const [adaptToBankroll, setAdaptToBankroll] = React.useState<boolean>(() => {
+    const raw = safeStorage.getItem(MODES18_ADAPT_STORAGE_KEY);
+    return raw === 'false' ? false : true;
+  });
+  const [sourceMode, setSourceMode] = React.useState<string>(() => {
+    const raw = safeStorage.getItem(MODES18_SOURCE_MODE_STORAGE_KEY);
+    return raw && raw.trim().length > 0 ? raw : 'COMBINED';
+  });
+
+  React.useEffect(() => {
+    if (Number.isFinite(comparisonBankroll) && comparisonBankroll >= 10) {
+      safeStorage.setItem(MODES18_BANKROLL_STORAGE_KEY, String(comparisonBankroll));
+    }
+  }, [comparisonBankroll]);
+
+  React.useEffect(() => {
+    safeStorage.setItem(MODES18_ADAPT_STORAGE_KEY, String(adaptToBankroll));
+  }, [adaptToBankroll]);
+
+  React.useEffect(() => {
+    safeStorage.setItem(MODES18_SOURCE_MODE_STORAGE_KEY, sourceMode);
+  }, [sourceMode]);
+
   const [statusFeedback, setStatusFeedback] = React.useState<string | null>(null);
   const [isImportOpen, setIsImportOpen] = React.useState(false);
   const [showAllStrategies, setShowAllStrategies] = React.useState(false);
@@ -139,8 +169,24 @@ export const BacktestOptimizationPanel: React.FC = () => {
   const capacityPct = Math.min(100, (activeHistory.length / MAX_HISTORY_CAPACITY) * 100);
 
   const recentChips = React.useMemo(() => {
-    const sorted = [...activeHistory].sort((a, b) => b.timestamp - a.timestamp).slice(0, 24);
-    return sorted.map(item => {
+    const len = activeHistory.length;
+    if (len === 0) return [];
+
+    // Fast path: backtestHistoryBaccarat is maintained newest-first; verify sample order before avoiding O(N log N) sort
+    let isDescending = true;
+    const checkLimit = Math.min(len - 1, 32);
+    for (let i = 0; i < checkLimit; i++) {
+      if ((activeHistory[i]?.timestamp || 0) < (activeHistory[i + 1]?.timestamp || 0)) {
+        isDescending = false;
+        break;
+      }
+    }
+
+    const top24 = isDescending
+      ? activeHistory.slice(0, 24)
+      : [...activeHistory].sort((a, b) => b.timestamp - a.timestamp).slice(0, 24);
+
+    return top24.map(item => {
       const r = String(item.result || 'P').toUpperCase();
       if (r === 'B' || r === 'BANKER') return 'B';
       if (r === 'T' || r === 'TIE' || r === 'TIER') return 'T';
@@ -203,10 +249,10 @@ export const BacktestOptimizationPanel: React.FC = () => {
         <div className="space-y-1.5">
           <h2 className="text-xl font-bold text-[#c6a34f] tracking-tight flex items-center gap-2.5">
             <Award size={20} className="shrink-0" />
-            <span>Comparativo Automático dos 18 Modos com IA</span>
+            <span>Comparativo Automático dos Modos com IA ({comparisonResult?.modes.length || 19} Modos)</span>
           </h2>
           <p className="text-xs text-white/60 max-w-3xl leading-relaxed">
-            Coleta automaticamente os resultados inseridos na Mesa Baccarat (até 20.000 rodadas contínuas) e adapta a ficha inicial real, alvo, stop-loss e nível máximo de recuperação ao porte da sua banca e à ficha mínima da mesa.
+            Coleta automaticamente os resultados inseridos na Mesa Baccarat (até 20.000 rodadas contínuas) e compara todos os modos de gestão (incluindo Oscar Grid Ultimate) adaptando ficha mínima, alvo, stop-loss e nível máximo de recuperação ao porte da sua banca.
           </p>
         </div>
 
@@ -293,7 +339,7 @@ export const BacktestOptimizationPanel: React.FC = () => {
                   }}
                   onBlur={() => {
                     const parsed = Number(comparisonBankrollInput);
-                    const safeVal = Number.isFinite(parsed) && parsed >= 10 ? parsed : 1000;
+                    const safeVal = Number.isFinite(parsed) && parsed >= 10 ? parsed : comparisonBankroll;
                     setComparisonBankroll(safeVal);
                     setComparisonBankrollInput(String(safeVal));
                   }}
@@ -775,7 +821,7 @@ export const BacktestOptimizationPanel: React.FC = () => {
           <div className="bg-[#111111] border border-white/10 rounded-2xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-white">
-                Ranking Automático dos 18 Modos de Gestão ({resProfile.tierLabel})
+                Ranking Automático dos {comparisonResult.modes.length} Modos de Gestão ({resProfile.tierLabel})
               </h3>
               <span className="text-xs text-white/50 font-mono tabular-nums">
                 {comparisonResult.sessionsSimulated} sessões · Entrada R$ {resProfile.initialBet.toFixed(2)} · Meta +{resProfile.targetPct}% (R$ {comparisonResult.target10Amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}) · Stop-Loss -{resProfile.stopLossPct}% (R$ {comparisonResult.stopLoss50Amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })})

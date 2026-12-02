@@ -201,6 +201,7 @@ export const QuickManagementBar: React.FC<QuickManagementBarProps> = React.memo(
                   <option value={ManagementMode.STAR_2_0} className="bg-neutral-900 text-stone-300">Star 2.0</option>
                   <option value={ManagementMode.DUTCH} className="bg-neutral-900 text-stone-300">Holandês</option>
                   <option value={ManagementMode.PADOVAN} className="bg-neutral-900 text-stone-300">Padovan</option>
+                  <option value={ManagementMode.OSCAR_GRID_ULTIMATE} className="bg-neutral-900 text-stone-300">Oscar Grid Ultimate (1–100)</option>
                 </select>
                 <ChevronDown size={12} className="text-white/40 absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>

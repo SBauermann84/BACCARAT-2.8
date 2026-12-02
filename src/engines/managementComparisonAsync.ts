@@ -48,18 +48,30 @@ function sanitizeStrategiesForWorker(strategies?: Strategy[]): Strategy[] {
   })) as Strategy[];
 }
 
+const sanitizedHistoryCache = new WeakMap<GameResult[], GameResult[]>();
+
 function sanitizeHistoryForWorker(history: GameResult[]): GameResult[] {
   if (!Array.isArray(history) || history.length === 0) return [];
-  return history.map((h) => ({
-    id: h.id,
-    gameType: h.gameType,
-    result: h.result,
-    timestamp: h.timestamp,
-    sessionId: h.sessionId || 's',
-    metadata: {},
-    isWin: h.isWin,
-    profit: h.profit
-  }));
+  const cached = sanitizedHistoryCache.get(history);
+  if (cached && cached.length === history.length) return cached;
+
+  const len = history.length;
+  const out: GameResult[] = new Array(len);
+  for (let i = 0; i < len; i++) {
+    const h = history[i];
+    out[i] = {
+      id: h.id,
+      gameType: h.gameType,
+      result: h.result,
+      timestamp: h.timestamp,
+      sessionId: h.sessionId || 's',
+      metadata: {},
+      isWin: h.isWin,
+      profit: h.profit
+    };
+  }
+  sanitizedHistoryCache.set(history, out);
+  return out;
 }
 
 function getOrCreateWorker(): Worker | null {

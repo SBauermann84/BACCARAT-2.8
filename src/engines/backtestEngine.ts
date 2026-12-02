@@ -1067,7 +1067,8 @@ export const MANAGEMENT_MODE_LABELS: Record<ManagementMode, string> = {
   [ManagementMode.STAR_2_2]: 'Estrela 2-2 (Star 2-2)',
   [ManagementMode.STAR_2_0]: 'Estrela 2-0 (Star 2-0)',
   [ManagementMode.DUTCH]: 'Dutch (Holandesa)',
-  [ManagementMode.PADOVAN]: 'Progressão Padovan'
+  [ManagementMode.PADOVAN]: 'Progressão Padovan',
+  [ManagementMode.OSCAR_GRID_ULTIMATE]: 'Oscar Grid Ultimate'
 };
 
 interface AISignalOutcome {

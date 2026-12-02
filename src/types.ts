@@ -55,7 +55,8 @@ export enum ManagementMode {
   STAR_2_2 = 'star_2_2',
   STAR_2_0 = 'star_2_0',
   DUTCH = 'dutch',
-  PADOVAN = 'padovan'
+  PADOVAN = 'padovan',
+  OSCAR_GRID_ULTIMATE = 'oscar_grid_ultimate'
 }
 
 export enum RiskProfile {
@@ -92,6 +93,7 @@ export interface ManagementConfig {
   entropyFilterEnabled?: boolean;
   adaptiveSensitivity?: AdaptiveSensitivity;
   initialBalance?: number;
+  oscarCycleResetTimestamps?: number[];
 }
 
 export type AdaptiveSensitivity = 'auto' | 'low' | 'medium' | 'high';

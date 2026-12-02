@@ -63,8 +63,8 @@ export const ManagementAdvice: React.FC<ManagementAdviceProps> = ({
     setLoading(true);
     setIsOffline(false);
 
-    // Filter and format the last 15 rounds to keep payloads lightweight
-    const recentResults = history.slice(-15).map(h => ({
+    // Filter and format the newest 15 rounds (history is newest-first) to keep payloads lightweight
+    const recentResults = history.slice(0, 15).map(h => ({
       id: h.id,
       isWin: h.isWin,
       profit: h.profit,
