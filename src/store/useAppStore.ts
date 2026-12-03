@@ -19,7 +19,8 @@ function syncBaccaratMinedAndAdaptiveStrategies(
   minWinRate: number,
   deletedIds: string[] = [],
   adaptiveSensitivity: AdaptiveSensitivity = 'auto',
-  isBulkImport: boolean = false
+  isBulkImport: boolean = false,
+  minSamples: number = 1
 ): Strategy[] {
   const windowLimit = isBulkImport ? 1000 : 300;
   const evalSteps = isBulkImport ? 250 : 60;
@@ -38,7 +39,8 @@ function syncBaccaratMinedAndAdaptiveStrategies(
       GameType.BACCARAT,
       managementConfig,
       minWinRate,
-      adaptiveSensitivity
+      adaptiveSensitivity,
+      minSamples
     );
     const generatedMap = new Map<string, Strategy>(
       adaptiveRes.newStrategies
@@ -243,6 +245,7 @@ interface AppState {
     sniperModeEnabled?: boolean;
     entropyFilterEnabled?: boolean;
     strategyMinWinRate?: number;
+    strategyMinSamples?: number;
     adaptiveSensitivity?: AdaptiveSensitivity;
   };
   
@@ -427,6 +430,7 @@ export const useAppStore = create<AppState>()(
         sniperModeEnabled: true,
         entropyFilterEnabled: true,
         strategyMinWinRate: 70,
+        strategyMinSamples: 1,
         adaptiveSensitivity: 'auto',
       },
 
@@ -1089,6 +1093,12 @@ export const useAppStore = create<AppState>()(
             ? Math.max(0, Math.min(100, Math.round(parsed)))
             : 70;
         }
+        if (sanitizedUpdate.strategyMinSamples !== undefined) {
+          const parsedSamples = Number(sanitizedUpdate.strategyMinSamples);
+          sanitizedUpdate.strategyMinSamples = Number.isFinite(parsedSamples)
+            ? Math.max(0, Math.min(5000, Math.round(parsedSamples)))
+            : 1;
+        }
         if (sanitizedUpdate.adaptiveSensitivity !== undefined) {
           const val = sanitizedUpdate.adaptiveSensitivity;
           sanitizedUpdate.adaptiveSensitivity =
@@ -1286,6 +1296,7 @@ export const useAppStore = create<AppState>()(
         const newBacktestHistory = mergeAndValidateResults(state[backtestKey] || [], seeded, 20000);
         
         const minWinRate = state.settings?.strategyMinWinRate ?? 70;
+        const minSamples = state.settings?.strategyMinSamples ?? 1;
         const adaptiveSens = state.settings?.adaptiveSensitivity ?? 'auto';
         const activeMgmt = (isSim ? state.simulationBankrollBaccarat?.management : state.bankrollBaccarat?.management) || state.bankroll.management;
         const updatedBaccaratStrategies = syncBaccaratMinedAndAdaptiveStrategies(
@@ -1294,7 +1305,9 @@ export const useAppStore = create<AppState>()(
           activeMgmt,
           minWinRate,
           state.deletedSystemStrategyIds || [],
-          adaptiveSens
+          adaptiveSens,
+          false,
+          minSamples
         );
 
         return {
@@ -1310,6 +1323,7 @@ export const useAppStore = create<AppState>()(
         const validatedBaccarat = mergeAndValidateResults([], baccaratResults, 20000);
 
         const minWinRate = state.settings?.strategyMinWinRate ?? 70;
+        const minSamples = state.settings?.strategyMinSamples ?? 1;
         const adaptiveSens = state.settings?.adaptiveSensitivity ?? 'auto';
         const activeMgmt = (state.isSimulationMode ? state.simulationBankrollBaccarat?.management : state.bankrollBaccarat?.management) || state.bankroll.management;
         const updatedBaccaratStrategies = syncBaccaratMinedAndAdaptiveStrategies(
@@ -1319,7 +1333,8 @@ export const useAppStore = create<AppState>()(
           minWinRate,
           state.deletedSystemStrategyIds || [],
           adaptiveSens,
-          true
+          true,
+          minSamples
         );
 
         return {
@@ -1340,6 +1355,7 @@ export const useAppStore = create<AppState>()(
         const newBacktestHistory = mergeAndValidateResults(state[backtestKey] || [], results, 20000);
         
         const minWinRate = state.settings?.strategyMinWinRate ?? 70;
+        const minSamples = state.settings?.strategyMinSamples ?? 1;
         const adaptiveSens = state.settings?.adaptiveSensitivity ?? 'auto';
         const activeMgmt = (isSim ? state.simulationBankrollBaccarat?.management : state.bankrollBaccarat?.management) || state.bankroll.management;
         const miningSource =
@@ -1351,7 +1367,8 @@ export const useAppStore = create<AppState>()(
           minWinRate,
           state.deletedSystemStrategyIds || [],
           adaptiveSens,
-          true
+          true,
+          minSamples
         );
 
         return {
@@ -1376,6 +1393,7 @@ export const useAppStore = create<AppState>()(
 
         if (typeof window === 'undefined') {
           const minWinRate = state.settings?.strategyMinWinRate ?? 70;
+          const minSamples = state.settings?.strategyMinSamples ?? 1;
           const adaptiveSens = state.settings?.adaptiveSensitivity ?? 'auto';
           const activeMgmt = (isSim ? state.simulationBankrollBaccarat?.management : state.bankrollBaccarat?.management) || state.bankroll.management;
           const updatedBaccaratStrategies = syncBaccaratMinedAndAdaptiveStrategies(
@@ -1385,7 +1403,8 @@ export const useAppStore = create<AppState>()(
             minWinRate,
             state.deletedSystemStrategyIds || [],
             adaptiveSens,
-            true
+            true,
+            minSamples
           );
 
           set({
@@ -1403,6 +1422,7 @@ export const useAppStore = create<AppState>()(
           const latest = get();
           if (latest.backtestHistoryBaccarat !== newBacktestHistory) return;
           const minWinRate = latest.settings?.strategyMinWinRate ?? 70;
+          const minSamples = latest.settings?.strategyMinSamples ?? 1;
           const adaptiveSens = latest.settings?.adaptiveSensitivity ?? 'auto';
           const activeMgmt = (latest.isSimulationMode ? latest.simulationBankrollBaccarat?.management : latest.bankrollBaccarat?.management) || latest.bankroll.management;
           const updatedBaccaratStrategies = syncBaccaratMinedAndAdaptiveStrategies(
@@ -1412,7 +1432,8 @@ export const useAppStore = create<AppState>()(
             minWinRate,
             latest.deletedSystemStrategyIds || [],
             adaptiveSens,
-            true
+            true,
+            minSamples
           );
           set({
             strategiesBaccarat: updatedBaccaratStrategies,
@@ -1789,7 +1810,8 @@ export const useAppStore = create<AppState>()(
           backtestLimit: Math.max(20000, persistedState.settings?.backtestLimit || 20000),
           backtestLimitRoulette: Math.max(20000, persistedState.settings?.backtestLimitRoulette || 20000),
           backtestLimitBaccarat: Math.max(20000, persistedState.settings?.backtestLimitBaccarat || 20000),
-          strategyMinWinRate: persistedState.settings?.strategyMinWinRate ?? 70
+          strategyMinWinRate: persistedState.settings?.strategyMinWinRate ?? 70,
+          strategyMinSamples: Math.max(0, Math.min(5000, Math.round(persistedState.settings?.strategyMinSamples ?? 1)))
         };
 
         if (combinedHistoryBaccarat && combinedHistoryBaccarat.length > 0) {

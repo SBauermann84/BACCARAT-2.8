@@ -27,6 +27,7 @@ import { CompoundInterestPanel } from './components/CompoundInterestPanel';
 import { BaccaratPatternMiningPanel } from './components/BaccaratPatternMiningPanel';
 import { getInitialMinedBaccaratStrategies } from './engines/baccaratPatternMiningEngine';
 import { safeStorage } from './utils/safeStorage';
+import { strategyMeetsThresholds } from './utils/strategyFilter';
 
 import { Activity, Clock, Trash2, History as HistoryIcon, CheckCircle2, ShieldCheck, Plus, Minus, Settings, Edit3, BookOpen, TrendingUp, Calculator, Target, DollarSign, Percent, Scale, Sparkles, Award, ShieldAlert, Download, Trophy, AlertTriangle, RotateCcw, RefreshCw, Search, Filter, Grid, List, Cpu, Layers, Zap, Check, Flame, PauseCircle, PlayCircle, ChevronRight, Compass, BarChart3, FlaskConical } from 'lucide-react';
 import { runBacktest, runBacktestAsync, getStrategyPositionCount, StrategyBaseSummary } from './engines/backtestEngine';
@@ -212,6 +213,19 @@ export default function App() {
     const clamped = Math.max(0, Math.min(100, Math.round(nextVal)));
     setWinRateInput(String(clamped));
     updateSettings({ strategyMinWinRate: clamped });
+  };
+
+  const minStrategySamples = settings?.strategyMinSamples ?? 1;
+  const [minSamplesInput, setMinSamplesInput] = React.useState<string>(String(minStrategySamples));
+
+  React.useEffect(() => {
+    setMinSamplesInput(String(minStrategySamples));
+  }, [minStrategySamples]);
+
+  const adjustStrategyMinSamples = (nextVal: number) => {
+    const clamped = Math.max(0, Math.min(5000, Math.round(nextVal)));
+    setMinSamplesInput(String(clamped));
+    updateSettings({ strategyMinSamples: clamped });
   };
 
   const [backtestSubTab, setBacktestSubTab] = React.useState<GameType>(GameType.BACCARAT);
@@ -1152,6 +1166,26 @@ export default function App() {
       evaluatedById.set(evaluatedStrategies[i].strat.id, evaluatedStrategies[i]);
     }
 
+    const strategiesForSignals = strategies.map(s => {
+      const ev = evaluatedById.get(s.id);
+      if (!ev) return s;
+      const storedEntries = s.performance?.totalEntries || 0;
+      if (ev.totalEntries > storedEntries || ev.winRate !== (s.performance?.winRate || 0)) {
+        return {
+          ...s,
+          performance: {
+            ...(s.performance || { maxDrawdown: 0 }),
+            winRate: ev.winRate,
+            totalEntries: ev.totalEntries,
+            wins: ev.wins,
+            losses: ev.losses,
+            roi: ev.roi
+          }
+        };
+      }
+      return s;
+    });
+
     const signals: any[] = [];
 
     // Inject the most assertive Trend Analysis (Frios / Quentes) as an active signal
@@ -1204,7 +1238,13 @@ export default function App() {
     }
 
     // Instant Synchronous Strategy Signals Detection (0ms latency)
-    const instantCustomSignals = strategyEngine.findStrategySignalsSync(strategies, recentHistory, currentGameType, minStrategyWinRate);
+    const instantCustomSignals = strategyEngine.findStrategySignalsSync(
+      strategiesForSignals,
+      recentHistory,
+      currentGameType,
+      minStrategyWinRate,
+      minStrategySamples
+    );
     for (let i = 0; i < instantCustomSignals.length; i++) {
       const sig = instantCustomSignals[i];
       if (strategyById.get(sig.strategyId)?.isActive) {
@@ -1226,36 +1266,35 @@ export default function App() {
       }
     }
     
-    // Filter signals to ensure they only contain active strategies and >= minStrategyWinRate% validation threshold
+    // Filter signals so ONLY active strategies meeting BOTH selected Win Rate and Minimum Samples appear on the table
     const signalsWithWinRate: any[] = [];
     for (let i = 0; i < signals.length; i++) {
       const sig = signals[i];
       const strat = strategyById.get(sig.strategyId);
       if (!strat || !strat.isActive) continue;
 
-      const entryUpper = String(sig.entry || '').toUpperCase().trim();
-      const isTieEntry = entryUpper === 'TIE' || entryUpper === 'EMPATE' || entryUpper === 'T' || entryUpper === 'TIER';
-      const effectiveMinWinRate = isTieEntry ? (minStrategyWinRate >= 75 ? 30 : 25) : minStrategyWinRate;
-
-      if ((sig.confidence ?? 0) < (isTieEntry ? 65 : minStrategyWinRate)) continue;
-
       const evalStrat = evaluatedById.get(sig.strategyId);
-      if (evalStrat && evalStrat.totalEntries >= 2) {
-        if (evalStrat.winRate < effectiveMinWinRate) continue;
-        if (isTieEntry && (evalStrat.roi ?? 0) <= 0) continue;
+      if (!evalStrat || !strategyMeetsThresholds(evalStrat, minStrategyWinRate, minStrategySamples)) {
+        continue;
       }
 
-      const winRate = evalStrat ? evalStrat.winRate : (sig.confidence || 0);
+      const entryUpper = String(sig.entry || '').toUpperCase().trim();
+      const isTieEntry = entryUpper === 'TIE' || entryUpper === 'EMPATE' || entryUpper === 'T' || entryUpper === 'TIER';
+      if (isTieEntry && evalStrat.totalEntries > 0 && (evalStrat.roi ?? 0) <= 0) {
+        continue;
+      }
+
+      const winRate = evalStrat.winRate;
       const units = sig.entry ? 1 : (sig.unitsRequired !== undefined ? sig.unitsRequired : 1);
 
       signalsWithWinRate.push({
         ...sig,
         strategyWinRate: winRate,
-        strategyWins: evalStrat ? evalStrat.wins : undefined,
-        strategyLosses: evalStrat ? evalStrat.losses : undefined,
-        strategyRoi: evalStrat ? evalStrat.roi : undefined,
-        strategyTotalEntries: evalStrat ? evalStrat.totalEntries : undefined,
-        strategyMaxDrawdown: evalStrat ? evalStrat.maxDrawdown : undefined,
+        strategyWins: evalStrat.wins,
+        strategyLosses: evalStrat.losses,
+        strategyRoi: evalStrat.roi,
+        strategyTotalEntries: evalStrat.totalEntries,
+        strategyMaxDrawdown: evalStrat.maxDrawdown,
         unitsRequired: units
       });
     }
@@ -1272,7 +1311,7 @@ export default function App() {
     });
 
     return signalsWithWinRate;
-  }, [filteredHistory, currentGameType, strategies, evaluatedStrategies, minStrategyWinRate]);
+  }, [filteredHistory, currentGameType, strategies, evaluatedStrategies, minStrategyWinRate, minStrategySamples]);
 
   // Sync back to store for actions that need it
   React.useEffect(() => {
@@ -2414,6 +2453,7 @@ export default function App() {
       ) || latestStoreState.strategies || strategies;
 
       const liveSensitivity = latestStoreState.settings?.adaptiveSensitivity ?? adaptiveSensitivity;
+      const liveMinSamples = latestStoreState.settings?.strategyMinSamples ?? minStrategySamples;
       const adaptiveResult = isAdaptiveIAEnabled
         ? dynamicStrategyEngine.analyzeAndGenerateStrategies(
             liveCalibrationHistory,
@@ -2421,7 +2461,8 @@ export default function App() {
             currentGameType,
             freshBankroll.management,
             minStrategyWinRate,
-            liveSensitivity
+            liveSensitivity,
+            liveMinSamples
           )
         : { newStrategies: [], logs: [] };
 
@@ -2963,8 +3004,12 @@ export default function App() {
         )}
 
         {activeTab === 'strategies' && (() => {
-          const filteredEvaluatedStrategies = evaluatedStrategies.filter(
+          const allGameStrategies = evaluatedStrategies.filter(
             item => item.strat.gameType === currentGameType
+          );
+
+          const filteredEvaluatedStrategies = allGameStrategies.filter(item =>
+            strategyMeetsThresholds(item, minStrategyWinRate, minStrategySamples)
           );
 
           const systemItems = filteredEvaluatedStrategies.filter(
@@ -2980,7 +3025,7 @@ export default function App() {
           );
 
           const eliteItems = filteredEvaluatedStrategies
-            .filter(item => item.totalEntries > 0 && item.winRate >= minStrategyWinRate)
+            .filter(item => item.totalEntries >= minStrategySamples && item.winRate >= minStrategyWinRate)
             .sort((a, b) => {
               if (b.winRate !== a.winRate) return b.winRate - a.winRate;
               return b.roi - a.roi;
@@ -3191,7 +3236,14 @@ export default function App() {
                   </div>
                   <div>
                     <span className="text-[9px] text-white/40 uppercase font-mono tracking-wider block">Total Estratégias</span>
-                    <div className="text-base font-black text-white tabular-nums">{totalCount} <span className="text-[10px] font-normal text-white/40">registradas</span></div>
+                    <div className="text-base font-black text-white tabular-nums">
+                      {totalCount}{' '}
+                      <span className="text-[10px] font-normal text-white/40">
+                        {allGameStrategies.length > totalCount
+                          ? `de ${allGameStrategies.length} filtradas`
+                          : 'registradas'}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
@@ -3253,12 +3305,14 @@ export default function App() {
                   adaptiveSensitivity,
                   activeHistoryCount,
                   bankroll.management?.sniperModeEnabled === true,
-                  minStrategyWinRate
+                  minStrategyWinRate,
+                  minStrategySamples
                 );
 
-                const handleRunAdaptiveScanNow = (overrideSensitivity?: AdaptiveSensitivity) => {
+                const handleRunAdaptiveScanNow = (overrideSensitivity?: AdaptiveSensitivity, overrideMinSamples?: number) => {
                   const latestState = useAppStore.getState();
                   const effectiveSens = overrideSensitivity ?? (latestState.settings?.adaptiveSensitivity ?? adaptiveSensitivity);
+                  const effectiveMinSamples = overrideMinSamples ?? (latestState.settings?.strategyMinSamples ?? minStrategySamples);
                   const sourceHist = (filteredHistory && filteredHistory.length >= 6)
                     ? filteredHistory
                     : (latestState.backtestHistoryBaccarat || latestState.historyBaccarat || []);
@@ -3286,7 +3340,8 @@ export default function App() {
                     currentGameType,
                     bankroll.management,
                     minStrategyWinRate,
-                    effectiveSens
+                    effectiveSens,
+                    effectiveMinSamples
                   );
 
                   const updates: Array<{ id: string; update: Partial<Strategy> }> = [];
@@ -3587,7 +3642,11 @@ export default function App() {
                       }`}
                     >
                       <Award size={12} />
-                      <span>Elite (≥{minStrategyWinRate}%)</span>
+                      <span>
+                        {minStrategySamples > 1
+                          ? `Elite (≥${minStrategyWinRate}% · ≥${minStrategySamples})`
+                          : `Elite (≥${minStrategyWinRate}%)`}
+                      </span>
                       <span className={`px-1.5 py-0.2 rounded-md text-[9px] ${strategyCategoryTab === 'elite' ? 'bg-black/30 text-amber-200 font-black' : 'bg-white/10 text-white/60'}`}>
                         {eliteItems.length}
                       </span>
@@ -3712,6 +3771,66 @@ export default function App() {
                       </button>
                     </div>
 
+                    {/* Min Sample Size Selector (- / + e Input) */}
+                    <div
+                      className="flex items-center bg-black/50 border border-white/10 rounded-xl p-0.5 gap-0.5"
+                      title="Amostragem mínima de entradas/testes para filtrar estratégias de Elite, IA Adaptativa e validar sinais"
+                    >
+                      <span className="text-[9px] font-bold uppercase tracking-wider text-purple-300 pl-2 pr-1 whitespace-nowrap">
+                        Amostragem
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => adjustStrategyMinSamples(minStrategySamples - 1)}
+                        disabled={minStrategySamples <= 0}
+                        className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 disabled:opacity-30 disabled:cursor-not-allowed text-white/80 hover:text-white transition-all cursor-pointer"
+                        title="Diminuir Amostragem (-1)"
+                        aria-label="Diminuir Amostragem mínima"
+                      >
+                        <Minus size={11} />
+                      </button>
+                      <div className="flex items-center bg-black/60 border border-white/10 rounded-lg px-1.5 py-0.5 focus-within:border-purple-400/60">
+                        <input
+                          type="number"
+                          min={0}
+                          max={5000}
+                          step={1}
+                          value={minSamplesInput}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setMinSamplesInput(raw);
+                            if (raw === '') return;
+                            const parsed = Number(raw);
+                            if (Number.isFinite(parsed) && parsed >= 0) {
+                              const clamped = Math.max(0, Math.min(5000, Math.round(parsed)));
+                              updateSettings({ strategyMinSamples: clamped });
+                            }
+                          }}
+                          onBlur={() => {
+                            const parsed = Number(minSamplesInput);
+                            if (minSamplesInput === '' || !Number.isFinite(parsed)) {
+                              setMinSamplesInput(String(minStrategySamples));
+                            } else {
+                              adjustStrategyMinSamples(parsed);
+                            }
+                          }}
+                          aria-label="Amostragem mínima de entradas"
+                          className="w-10 bg-transparent text-center text-[10px] font-black font-mono text-purple-300 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        />
+                        <span className="text-[9px] font-bold text-white/50 select-none">ent.</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => adjustStrategyMinSamples(minStrategySamples + 1)}
+                        disabled={minStrategySamples >= 5000}
+                        className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 disabled:opacity-30 disabled:cursor-not-allowed text-white/80 hover:text-white transition-all cursor-pointer"
+                        title="Aumentar Amostragem (+1)"
+                        aria-label="Aumentar Amostragem mínima"
+                      >
+                        <Plus size={11} />
+                      </button>
+                    </div>
+
                     {/* View Mode Toggle */}
                     <div className="flex items-center bg-black/50 border border-white/10 rounded-xl p-0.5">
                       <button
@@ -3746,7 +3865,7 @@ export default function App() {
                         </div>
                         <div>
                            <h3 className="text-xs font-black text-[#c6a34f] uppercase tracking-widest flex items-center gap-2">
-                             Estratégias de Elite (≥{minStrategyWinRate}% Win Rate)
+                             Estratégias de Elite (≥{minStrategyWinRate}% Win Rate{minStrategySamples > 1 ? ` · ≥${minStrategySamples} ent.` : ''})
                            </h3>
                            <p className="text-[9px] text-white/40 uppercase tracking-widest font-mono">Confluências com maior probabilidade identificadas pelo backtest em tempo real</p>
                         </div>
@@ -3759,7 +3878,7 @@ export default function App() {
                    {eliteItems.length === 0 ? (
                       <div className="p-5 bg-black/40 rounded-2xl text-center border border-white/5 relative z-10">
                           <p className="text-xs text-white/50 italic leading-relaxed">
-                            Nenhum padrão atingiu os {minStrategyWinRate}% de win-rate na amostragem em tempo real ainda.<br/>
+                            Nenhum padrão atingiu os {minStrategyWinRate}% de win-rate com amostragem mínima de {minStrategySamples} {minStrategySamples === 1 ? 'entrada' : 'entradas'} em tempo real ainda.<br/>
                             Alimente o simulador com mais jogadas reais (mínimo recomendado: 210) para recalibrar o ranking.
                           </p>
                       </div>
@@ -3847,11 +3966,21 @@ export default function App() {
               {/* LIST OF STRATEGIES */}
               <div className="space-y-3">
                  <div className="flex items-center justify-between flex-wrap gap-2">
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 flex-wrap">
                       <h3 className="text-xs font-black text-white/50 uppercase tracking-widest flex items-center gap-2">
                         <Filter size={12} className="text-[#c6a34f]" />
                         Listagem de Diretrizes ({finalDisplayList.length})
                       </h3>
+                      {allGameStrategies.length > filteredEvaluatedStrategies.length && (
+                        <button
+                          type="button"
+                          onClick={() => updateSettings({ strategyMinWinRate: 0, strategyMinSamples: 0 })}
+                          className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-white border border-white/10 text-[9px] font-bold uppercase tracking-wider transition-all cursor-pointer"
+                          title="Zerar filtro de Win Rate e Amostragem para exibir todas as estratégias cadastradas"
+                        >
+                          Filtro: ≥{minStrategyWinRate}% · ≥{minStrategySamples} ent. (Mostrar Todas)
+                        </button>
+                      )}
                       {strategyCategoryTab === 'custom' && customItems.length > 0 && (
                         <button
                           onClick={() => {
@@ -3871,16 +4000,37 @@ export default function App() {
                  </div>
 
                  {finalDisplayList.length === 0 ? (
-                   <div className="p-8 bg-black/40 border border-white/5 rounded-3xl text-center space-y-2">
+                   <div className="p-8 bg-black/40 border border-white/5 rounded-3xl text-center space-y-3">
                      <AlertTriangle size={24} className="mx-auto text-amber-500/60" />
-                     <p className="text-xs text-white/60 font-medium">Nenhuma estratégia encontrada com os filtros selecionados.</p>
-                     <p className="text-[10px] text-white/30 uppercase tracking-wider">Tente alterar os termos da busca ou selecione a aba "Todas".</p>
+                     {allGameStrategies.length > 0 && filteredEvaluatedStrategies.length === 0 ? (
+                       <>
+                         <p className="text-xs text-white/75 font-medium">
+                           Nenhuma estratégia ou padrão atingiu Win Rate ≥ {minStrategyWinRate}% com amostragem ≥ {minStrategySamples}{' '}
+                           {minStrategySamples === 1 ? 'entrada' : 'entradas'}.
+                         </p>
+                         <p className="text-[10px] text-white/40 uppercase tracking-wider">
+                           Existem {allGameStrategies.length} estratégias ocultas abaixo desse corte. Ajuste os seletores acima ou exiba todas.
+                         </p>
+                         <button
+                           type="button"
+                           onClick={() => updateSettings({ strategyMinWinRate: 0, strategyMinSamples: 0 })}
+                           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#c6a34f]/15 hover:bg-[#c6a34f]/25 text-[#c6a34f] border border-[#c6a34f]/30 text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer"
+                         >
+                           Mostrar Todas (0% · 0 ent.)
+                         </button>
+                       </>
+                     ) : (
+                       <>
+                         <p className="text-xs text-white/60 font-medium">Nenhuma estratégia encontrada com os filtros selecionados.</p>
+                         <p className="text-[10px] text-white/30 uppercase tracking-wider">Tente alterar os termos da busca ou selecione a aba "Todas".</p>
+                       </>
+                     )}
                    </div>
                  ) : strategyViewMode === 'dense' ? (
                    /* DENSE LIST VIEW MODE */
                    <div className="bg-[#111111] border border-white/10 rounded-2xl overflow-hidden divide-y divide-white/5">
                      {visibleDisplayList.map((item) => {
-                       const isElite = item.winRate >= minStrategyWinRate;
+                       const isElite = item.totalEntries >= minStrategySamples && item.winRate >= minStrategyWinRate;
                        const isAdaptive = item.strat.id.startsWith('adaptive-');
                        const hasSignal = activeSignalStrategyIds.has(item.strat.id);
                        const isSelectedExplanation = selectedStrategyIdForExplanation === item.strat.id;
@@ -4070,7 +4220,7 @@ export default function App() {
                    /* STANDARD GRID VIEW MODE */
                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
                       {visibleDisplayList.map((item) => {
-                        const isElite = item.winRate >= minStrategyWinRate;
+                        const isElite = item.totalEntries >= minStrategySamples && item.winRate >= minStrategyWinRate;
                         const isAdaptive = item.strat.id.startsWith('adaptive-');
                         const hasSignal = activeSignalStrategyIds.has(item.strat.id);
                         const isSelectedExplanation = selectedStrategyIdForExplanation === item.strat.id;

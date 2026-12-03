@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GameResult, GameType, ManagementConfig, ManagementMode, RiskProfile, Strategy } from '../types';
-import { dynamicStrategyEngine, getStrategyExplanation } from './dynamicStrategyEngine';
+import { dynamicStrategyEngine, getStrategyExplanation, resolveAdaptiveSensitivityProfile } from './dynamicStrategyEngine';
 import { strategyEngine, evaluateBaccaratSequencePattern } from './strategyEngine';
 import { runBacktest, runManagementModesComparison, resolveBankrollOperationalProfile } from './backtestEngine';
 import { runManagementModesComparisonAsync } from './managementComparisonAsync';
@@ -1145,6 +1145,159 @@ test('resetBacktestHistory clears only 18 Modos IA collector and storage without
     }
   }
 });
+
+test('resolveAdaptiveSensitivityProfile and dynamicStrategyEngine enforce minSamplesOverride', () => {
+  const profileLowSamples = resolveAdaptiveSensitivityProfile('high', 50, false, 55, 1);
+  assert.equal(profileLowSamples.minSamplesShort, 2);
+  assert.equal(profileLowSamples.minSamplesLong, 2);
+  assert.ok(!profileLowSamples.summaryLabel.includes('Amostragem'));
+
+  const profileStrictSamples = resolveAdaptiveSensitivityProfile('high', 50, false, 55, 6);
+  assert.equal(profileStrictSamples.minSamplesShort, 6);
+  assert.equal(profileStrictSamples.minSamplesLong, 6);
+  assert.ok(profileStrictSamples.summaryLabel.includes('Amostragem ≥6'));
+
+  // Clamping boundaries
+  const profileMaxClamped = resolveAdaptiveSensitivityProfile('auto', 100, false, undefined, 99999);
+  assert.equal(profileMaxClamped.minSamplesShort, 5000);
+  assert.equal(profileMaxClamped.minSamplesLong, 5000);
+
+  // Build deterministic history where P-P -> B occurs 3 times with 100% win rate
+  // With minSamplesOverride=2 it should be discovered; with minSamplesOverride=5 it must be filtered out
+  const outcomes: Array<'P' | 'B'> = [
+    'P', 'P', 'B',
+    'B', 'B', 'P',
+    'P', 'P', 'B',
+    'B', 'P', 'B',
+    'P', 'P', 'B',
+    'B', 'B', 'P'
+  ];
+  const now = Date.now();
+  // Seed newest-first (app convention), engine reverses to chronological
+  const historyNewestFirst: GameResult[] = [...outcomes].reverse().map((res, idx) => ({
+    id: `min-samp-${idx}`,
+    gameType: GameType.BACCARAT,
+    result: res,
+    timestamp: now - idx * 1000,
+    sessionId: 'test-min-samples',
+    metadata: {}
+  }));
+
+  const resAllow3 = dynamicStrategyEngine.analyzeAndGenerateStrategies(
+    historyNewestFirst,
+    [],
+    GameType.BACCARAT,
+    defaultConfig,
+    55,
+    'high',
+    2
+  );
+  const foundPP = resAllow3.newStrategies.find(
+    s => Array.isArray(s.rules?.sequencePattern) &&
+      s.rules.sequencePattern.join('-') === 'P-P' &&
+      s.rules.predictedEntry === 'BANKER'
+  );
+  assert.ok(foundPP, 'Pattern P-P -> BANKER with 4 samples must be generated when minSamplesOverride=2');
+  assert.equal(foundPP!.performance.totalEntries, 4);
+
+  const resRequire5 = dynamicStrategyEngine.analyzeAndGenerateStrategies(
+    historyNewestFirst,
+    [],
+    GameType.BACCARAT,
+    defaultConfig,
+    55,
+    'high',
+    5
+  );
+  assert.equal(
+    resRequire5.newStrategies.some(s => (s.performance?.totalEntries ?? 0) < 5),
+    false,
+    'No adaptive strategy with fewer than 5 entries should be generated when minSamplesOverride=5'
+  );
+});
+
+test('useAppStore.updateSettings validates, clamps, and persists strategyMinSamples', async () => {
+  const mem = new Map<string, string>();
+  const origLocalStorage = (globalThis as any).localStorage;
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => { mem.set(k, String(v)); },
+    removeItem: (k: string) => { mem.delete(k); },
+    clear: () => { mem.clear(); },
+    key: (i: number) => Array.from(mem.keys())[i] ?? null,
+    get length() { return mem.size; }
+  };
+
+  try {
+    const { useAppStore } = await import('../store/useAppStore');
+    const prev = useAppStore.getState().settings.strategyMinSamples ?? 1;
+
+    useAppStore.getState().updateSettings({ strategyMinSamples: 12 });
+    assert.equal(useAppStore.getState().settings.strategyMinSamples, 12);
+
+    useAppStore.getState().updateSettings({ strategyMinSamples: 0 });
+    assert.equal(useAppStore.getState().settings.strategyMinSamples, 0, 'strategyMinSamples=0 should be allowed to include untested strategies');
+
+    useAppStore.getState().updateSettings({ strategyMinSamples: -5 });
+    assert.equal(useAppStore.getState().settings.strategyMinSamples, 0, 'strategyMinSamples must clamp to minimum 0');
+
+    useAppStore.getState().updateSettings({ strategyMinSamples: 99999 });
+    assert.equal(useAppStore.getState().settings.strategyMinSamples, 5000, 'strategyMinSamples must clamp to maximum 5000');
+
+    // Restore original value
+    useAppStore.getState().updateSettings({ strategyMinSamples: prev });
+  } finally {
+    if (origLocalStorage === undefined) {
+      delete (globalThis as any).localStorage;
+    } else {
+      (globalThis as any).localStorage = origLocalStorage;
+    }
+  }
+});
+
+test('strategyEngine.findStrategySignalsSync enforces minWinRate and minSamples and does not let low-sample strategies crowd out valid ones', () => {
+  // Tail is B-P-B-P chronologically
+  const history = makeBaccaratHistoryNewestFirst(['P', 'P', 'B', 'P', 'B', 'P']);
+
+  const makePatternStrat = (id: string, winRate: number, totalEntries: number): Strategy => ({
+    id,
+    name: id,
+    gameType: GameType.BACCARAT,
+    isActive: true,
+    rules: {
+      sequencePattern: ['B', 'P'],
+      predictedEntry: 'BANKER',
+      bets: [{ type: 'even_chance', target: 'banker', amount: 1 }]
+    },
+    performance: {
+      winRate,
+      totalEntries,
+      wins: Math.round((winRate / 100) * totalEntries),
+      losses: totalEntries - Math.round((winRate / 100) * totalEntries),
+      roi: 20,
+      maxDrawdown: 1
+    }
+  });
+
+  const strats: Strategy[] = [
+    makePatternStrat('high-wr-low-samples-1', 95, 4),
+    makePatternStrat('high-wr-low-samples-2', 90, 10),
+    makePatternStrat('high-wr-low-samples-3', 85, 14),
+    makePatternStrat('untested-0-samples', 0, 0),
+    makePatternStrat('low-wr-many-samples', 66.5, 30),
+    makePatternStrat('valid-match-70-16', 70, 16),
+    makePatternStrat('valid-match-exact-67-15', 67, 15)
+  ];
+
+  const signals = strategyEngine.findStrategySignalsSync(strats, history, GameType.BACCARAT, 67, 15);
+  assert.deepEqual(
+    signals.map(s => s.strategyId),
+    ['valid-match-70-16', 'valid-match-exact-67-15'],
+    'Only strategies meeting both >= 67% winRate and >= 15 samples should emit table entry signals'
+  );
+});
+
+
 
 
 

@@ -33,18 +33,31 @@ export function resolveAdaptiveSensitivityProfile(
   sensitivity: AdaptiveSensitivity | undefined,
   historyLength: number,
   sniperModeEnabled: boolean,
-  minWinRateOverride?: number
+  minWinRateOverride?: number,
+  minSamplesOverride?: number
 ): AdaptiveSensitivityProfile {
   const mode: AdaptiveSensitivity =
     sensitivity === 'low' || sensitivity === 'medium' || sensitivity === 'high' || sensitivity === 'auto'
       ? sensitivity
       : 'auto';
 
+  const applyMinSamplesOverride = (profile: AdaptiveSensitivityProfile): AdaptiveSensitivityProfile => {
+    const parsedSamples = Number(minSamplesOverride);
+    if (!Number.isFinite(parsedSamples) || parsedSamples <= 1) return profile;
+    const clampedSamples = Math.max(1, Math.min(5000, Math.round(parsedSamples)));
+    return {
+      ...profile,
+      minSamplesShort: Math.max(profile.minSamplesShort, clampedSamples),
+      minSamplesLong: Math.max(profile.minSamplesLong, clampedSamples),
+      summaryLabel: `${profile.summaryLabel} · Amostragem ≥${clampedSamples}`
+    };
+  };
+
   if (mode === 'low') {
     const strictWr = minWinRateOverride !== undefined
       ? Math.max(72, Math.min(85, minWinRateOverride))
       : 72;
-    return {
+    return applyMinSamplesOverride({
       requestedMode: 'low',
       resolvedMode: 'low',
       pbMinWinRate: strictWr,
@@ -58,12 +71,12 @@ export function resolveAdaptiveSensitivityProfile(
       maxBanker: 3,
       maxTie: 2,
       summaryLabel: `Baixa (Conservadora · ≥${strictWr}% WR · ROI ≥ +15%)`
-    };
+    });
   }
 
   if (mode === 'medium') {
     const medWr = sniperModeEnabled ? 66 : 62;
-    return {
+    return applyMinSamplesOverride({
       requestedMode: 'medium',
       resolvedMode: 'medium',
       pbMinWinRate: medWr,
@@ -77,11 +90,11 @@ export function resolveAdaptiveSensitivityProfile(
       maxBanker: 6,
       maxTie: 4,
       summaryLabel: `Média (Equilibrada · ≥${medWr}% WR · ROI ≥ +6%)`
-    };
+    });
   }
 
   if (mode === 'high') {
-    return {
+    return applyMinSamplesOverride({
       requestedMode: 'high',
       resolvedMode: 'high',
       pbMinWinRate: 55,
@@ -95,14 +108,14 @@ export function resolveAdaptiveSensitivityProfile(
       maxBanker: 12,
       maxTie: 6,
       summaryLabel: 'Alta (Agressiva · ≥55% WR · ROI > +1%)'
-    };
+    });
   }
 
   // Modo 'auto': calibra dinamicamente visando o máximo de estratégias com assertividade + lucro positivo
   // Compatibilidade legada: se caller não passou sensitivity explícita e pediu filtro estrito >= 75%, respeita o corte
   if (sensitivity === undefined && minWinRateOverride !== undefined && minWinRateOverride >= 75) {
     const legacyWr = Math.min(78, minWinRateOverride);
-    return {
+    return applyMinSamplesOverride({
       requestedMode: 'auto',
       resolvedMode: 'low',
       pbMinWinRate: legacyWr,
@@ -116,11 +129,11 @@ export function resolveAdaptiveSensitivityProfile(
       maxBanker: 6,
       maxTie: 4,
       summaryLabel: `Auto (Corte Estrito ≥${legacyWr}% WR · ROI ≥ +5%)`
-    };
+    });
   }
 
   if (historyLength >= 80) {
-    return {
+    return applyMinSamplesOverride({
       requestedMode: 'auto',
       resolvedMode: 'high',
       pbMinWinRate: 57,
@@ -134,11 +147,11 @@ export function resolveAdaptiveSensitivityProfile(
       maxBanker: 12,
       maxTie: 6,
       summaryLabel: 'Auto (Sapatilha Densa · Alta Expansão Lucrativa · ≥57% WR · ROI ≥ +5%)'
-    };
+    });
   }
 
   if (historyLength >= 24) {
-    return {
+    return applyMinSamplesOverride({
       requestedMode: 'auto',
       resolvedMode: 'medium',
       pbMinWinRate: 58,
@@ -152,10 +165,10 @@ export function resolveAdaptiveSensitivityProfile(
       maxBanker: 10,
       maxTie: 5,
       summaryLabel: 'Auto (Assertividade + Lucro · ≥58% WR · ROI ≥ +4%)'
-    };
+    });
   }
 
-  return {
+  return applyMinSamplesOverride({
     requestedMode: 'auto',
     resolvedMode: 'high',
     pbMinWinRate: 60,
@@ -169,7 +182,7 @@ export function resolveAdaptiveSensitivityProfile(
     maxBanker: 8,
     maxTie: 4,
     summaryLabel: 'Auto (Descoberta Inicial Rápida · ≥60% WR · ROI ≥ +4%)'
-  };
+  });
 }
 
 // Explanations for each type of strategy to answer user's first query perfectly
@@ -403,7 +416,8 @@ export const dynamicStrategyEngine = {
     gameType: GameType,
     managementConfig: ManagementConfig,
     minWinRateOverride?: number,
-    adaptiveSensitivity?: AdaptiveSensitivity
+    adaptiveSensitivity?: AdaptiveSensitivity,
+    minSamplesOverride?: number
   ): {
     newStrategies: Strategy[];
     logs: AdaptiveLog[];
@@ -417,7 +431,8 @@ export const dynamicStrategyEngine = {
       effectiveSensitivity,
       relevantHistory.length,
       sniperModeEnabled,
-      minWinRateOverride
+      minWinRateOverride,
+      minSamplesOverride
     );
 
     if (relevantHistory.length < minHistReq) {
