@@ -74,6 +74,10 @@ export function isCycleZeroedForModeSwitch(
     return true;
   }
 
+  if (config.mode === ManagementMode.OSCAR_GRID_ULTIMATE) {
+    return (state.cycleUnitsBalance || 0) >= -1e-6 && (state.cycleLoss || 0) <= 0.001;
+  }
+
   if ((state.currentLevel || 0) > 0) return false;
   if ((state.consecutiveWins || 0) > 0) return false;
   if ((state.cycleLoss || 0) > 0.001) return false;
@@ -85,8 +89,6 @@ export function isCycleZeroedForModeSwitch(
 
   if (config.mode === ManagementMode.OSCARS_GRIND) {
     if (Math.abs(state.cycleProfit || 0) > 0.001) return false;
-  } else if (config.mode === ManagementMode.OSCAR_GRID_ULTIMATE) {
-    if ((state.cycleUnitsBalance || 0) < -1e-6) return false;
   } else if (config.mode === ManagementMode.LABOUCHERE) {
     const initialLab = getInitialProgressionState(config, positionCount).labouchereList;
     if (Array.isArray(state.labouchereList) && !areNumberArraysClose(state.labouchereList, initialLab)) {

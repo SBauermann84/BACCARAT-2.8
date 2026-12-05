@@ -124,11 +124,22 @@ test('isCycleZeroedForModeSwitch blocks mode switch mid-cycle across recovery, p
   ], nfrCfg, 1);
   assert.equal(isCycleZeroedForModeSwitch(nfrStillDeficit, nfrCfg, 1), false);
 
-  // 7. Oscar Grid Ultimate: deficit blocks, level 1 with >=0 balance is at mão inicial (true)
+  // 7. Oscar Grid Ultimate: deficit blocks (even after partial win), closing recovery to >=0 unlocks even if level stays > 1
   const ogUltCfg = makeConfig(ManagementMode.OSCAR_GRID_ULTIMATE);
-  const ogUltLoss = getDynamicBetAndState([makeRound('ou1', 100, false, -1, 1)], ogUltCfg, 1);
+  const ogUltLoss = getDynamicBetAndState([
+    makeRound('ou2', 200, false, -1, 1),
+    makeRound('ou1', 100, false, -1, 1)
+  ], ogUltCfg, 1);
   assert.equal(isCycleZeroedForModeSwitch(ogUltLoss, ogUltCfg, 1), false);
-  const ogUltWinFromG0 = getDynamicBetAndState([makeRound('ou2', 100, true, 1, 1)], ogUltCfg, 1);
+  const ogUltRecovered = getDynamicBetAndState([
+    makeRound('ou3', 300, true, 2, 2),
+    makeRound('ou2', 200, false, -1, 1),
+    makeRound('ou1', 100, false, -1, 1)
+  ], ogUltCfg, 1);
+  assert.ok(ogUltRecovered.currentLevel > 0);
+  assert.ok((ogUltRecovered.cycleUnitsBalance || 0) >= 0);
+  assert.equal(isCycleZeroedForModeSwitch(ogUltRecovered, ogUltCfg, 1), true);
+  const ogUltWinFromG0 = getDynamicBetAndState([makeRound('ou_g0', 100, true, 1, 1)], ogUltCfg, 1);
   assert.equal(isCycleZeroedForModeSwitch(ogUltWinFromG0, ogUltCfg, 1), true);
 });
 
