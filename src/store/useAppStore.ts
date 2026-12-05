@@ -247,7 +247,20 @@ interface AppState {
     strategyMinWinRate?: number;
     strategyMinSamples?: number;
     adaptiveSensitivity?: AdaptiveSensitivity;
+    autoEvolutionEnabled?: boolean;
+    autoBestManagementMode?: boolean;
   };
+  rankedBestManagement: {
+    mode: ManagementMode;
+    label: string;
+    score: number;
+    positiveRate: number;
+    stopLossRate: number;
+    winRate10: number;
+    sourceLabel: string;
+    historyCount: number;
+  } | null;
+  setRankedBestManagement: (ranked: AppState['rankedBestManagement']) => void;
   
   isSimulationMode: boolean;
   simulationBankrollRoulette: Bankroll & { 
@@ -279,6 +292,7 @@ interface AppState {
   addStrategy: (strategy: Strategy) => void;
   updateStrategy: (id: string, update: Partial<Strategy>) => void;
   bulkUpdateStrategies: (updates: Array<{ id: string; update: Partial<Strategy> }>) => void;
+  applyCalibratedStrategies: (nextStrategies: Strategy[]) => void;
   deleteStrategy: (id: string) => void;
   purgeUnderperformingStrategies: (minWinRate?: number, minEntries?: number) => void;
   deleteAllCustomStrategies: (gameType?: GameType) => void;
@@ -432,7 +446,11 @@ export const useAppStore = create<AppState>()(
         strategyMinWinRate: 70,
         strategyMinSamples: 1,
         adaptiveSensitivity: 'auto',
+        autoEvolutionEnabled: true,
+        autoBestManagementMode: false,
       },
+      rankedBestManagement: null,
+      setRankedBestManagement: (ranked) => set({ rankedBestManagement: ranked }),
 
       toggleSimulationMode: (enabled) => set((state) => {
         const simBankrollKey = 'simulationBankrollBaccarat';
@@ -501,7 +519,9 @@ export const useAppStore = create<AppState>()(
           management: {
             ...currentSim.management,
             initialBalance: currentSim.initialBalance,
-            stopLoss: stopLossToUse
+            stopLoss: stopLossToUse,
+            cycleResetAfterRoundId: undefined,
+            cycleResetTimestamp: undefined
           }
         };
 
@@ -590,50 +610,6 @@ export const useAppStore = create<AppState>()(
             ...bankrollUpdate
           };
         });
-
-        // Background Baccarat patterns mining (yielded past click paint frame & coalesced for rapid clicks)
-        if (miningTimeoutBaccarat) clearTimeout(miningTimeoutBaccarat);
-        miningTimeoutBaccarat = setTimeout(() => {
-          const state = get();
-          const isSim = state.isSimulationMode || result.isSimulation;
-          const sessionHist = isSim ? (state.simulationHistoryBaccarat || []) : (state.historyBaccarat || []);
-          const hist = !isSim && (state.backtestHistoryBaccarat?.length || 0) > sessionHist.length
-            ? state.backtestHistoryBaccarat
-            : sessionHist;
-          const currentStrategies = state.strategiesBaccarat || [];
-          const hasExistingMined = currentStrategies.some(s => s.id.startsWith('mined-baccarat-') && (s.performance?.totalEntries || 0) > 0);
-          if (isSim && hist.length < 3 && hasExistingMined) {
-            miningTimeoutBaccarat = null;
-            return;
-          }
-          const minWinRate = state.settings?.strategyMinWinRate ?? 70;
-          const minedPatterns = mineBaccaratPatterns(hist, minWinRate);
-          const minedStrats = convertMinedPatternsToStrategies(minedPatterns);
-          const existingMined = currentStrategies.filter(s => s.id.startsWith('mined-baccarat-'));
-          const unchanged =
-            existingMined.length === minedStrats.length &&
-            minedStrats.every((ms, idx) => {
-              const prev = existingMined[idx];
-              return (
-                prev &&
-                prev.id === ms.id &&
-                prev.isActive === ms.isActive &&
-                prev.name === ms.name &&
-                prev.performance?.winRate === ms.performance?.winRate &&
-                prev.performance?.totalEntries === ms.performance?.totalEntries &&
-                prev.performance?.roi === ms.performance?.roi
-              );
-            });
-          if (!unchanged) {
-            const nonMined = currentStrategies.filter(s => !s.id.startsWith('mined-baccarat-'));
-            const updatedBaccaratStrategies = [...nonMined, ...minedStrats];
-            set({
-              strategiesBaccarat: updatedBaccaratStrategies,
-              strategies: updatedBaccaratStrategies
-            });
-          }
-          miningTimeoutBaccarat = null;
-        }, 280);
       },
       
       removeLastResult: () => {
@@ -660,20 +636,6 @@ export const useAppStore = create<AppState>()(
             history: newSimList,
             bankroll: newSimBankroll
           });
-
-          setTimeout(() => {
-            const freshState = get();
-            const currentSimList = freshState[simHistKey] || [];
-            const minWinRate = freshState.settings?.strategyMinWinRate ?? 70;
-            const minedPatterns = mineBaccaratPatterns(currentSimList, minWinRate);
-            const minedStrats = convertMinedPatternsToStrategies(minedPatterns);
-            const nonMined = (freshState.strategiesBaccarat || []).filter(s => !s.id.startsWith('mined-baccarat-'));
-            const updatedStrategiesList = [...nonMined, ...minedStrats];
-            set({
-              strategiesBaccarat: updatedStrategiesList,
-              strategies: updatedStrategiesList
-            });
-          }, 100);
 
           return;
         }
@@ -723,22 +685,6 @@ export const useAppStore = create<AppState>()(
           history: newHistoryList,
           bankroll: newBankroll
         });
-
-        setTimeout(() => {
-          const freshState = get();
-          const currentHistoryList = (freshState[backtestKey]?.length || 0) > (freshState[historyKey]?.length || 0)
-            ? freshState[backtestKey]
-            : (freshState[historyKey] || []);
-          const minWinRate = freshState.settings?.strategyMinWinRate ?? 70;
-          const minedPatterns = mineBaccaratPatterns(currentHistoryList, minWinRate);
-          const minedStrats = convertMinedPatternsToStrategies(minedPatterns);
-          const nonMined = (freshState.strategiesBaccarat || []).filter(s => !s.id.startsWith('mined-baccarat-'));
-          const updatedStrategiesList = [...nonMined, ...minedStrats];
-          set({
-            strategiesBaccarat: updatedStrategiesList,
-            strategies: updatedStrategiesList
-          });
-        }, 100);
       },
 
       removeLastBacktestResult: () => {
@@ -809,24 +755,6 @@ export const useAppStore = create<AppState>()(
         pendingBacktestPersistList = newBacktestList;
         flushBacktestHistoryPersist();
 
-        if (miningTimeoutBaccarat) clearTimeout(miningTimeoutBaccarat);
-        miningTimeoutBaccarat = setTimeout(() => {
-          const freshState = get();
-          const currentHistoryList = (freshState[backtestKey]?.length || 0) > (freshState[historyKey]?.length || 0)
-            ? freshState[backtestKey]
-            : (freshState[historyKey] || []);
-          const minWinRate = freshState.settings?.strategyMinWinRate ?? 70;
-          const minedPatterns = mineBaccaratPatterns(currentHistoryList, minWinRate);
-          const minedStrats = convertMinedPatternsToStrategies(minedPatterns);
-          const nonMined = (freshState.strategiesBaccarat || []).filter(s => !s.id.startsWith('mined-baccarat-'));
-          const updatedStrategiesList = [...nonMined, ...minedStrats];
-          set({
-            strategiesBaccarat: updatedStrategiesList,
-            strategies: updatedStrategiesList
-          });
-          miningTimeoutBaccarat = null;
-        }, 100);
-
         return {
           resultChar: targetChar,
           remainingCount: newBacktestList.length
@@ -861,7 +789,9 @@ export const useAppStore = create<AppState>()(
               ...currentSim.management,
               initialBalance: currentSim.initialBalance,
               stopLoss: stopLossToUse,
-              oscarCycleResetTimestamps: undefined
+              oscarCycleResetTimestamps: undefined,
+              cycleResetAfterRoundId: undefined,
+              cycleResetTimestamp: undefined
             }
           };
 
@@ -899,7 +829,9 @@ export const useAppStore = create<AppState>()(
             ...currentBankroll.management,
             initialBalance: currentBankroll.initialBalance,
             stopLoss: stopLossToUse,
-            oscarCycleResetTimestamps: undefined
+            oscarCycleResetTimestamps: undefined,
+            cycleResetAfterRoundId: undefined,
+            cycleResetTimestamp: undefined
           }
         };
 
@@ -987,6 +919,14 @@ export const useAppStore = create<AppState>()(
               merged.initialBet = patchMgmt.minChip;
             } else if (patchMgmt.initialBet !== undefined && patchMgmt.minChip === undefined) {
               merged.minChip = patchMgmt.initialBet;
+            }
+            if (
+              patchMgmt.mode !== undefined &&
+              patchMgmt.mode !== baseMgmt?.mode &&
+              !Object.prototype.hasOwnProperty.call(patchMgmt, 'cycleResetAfterRoundId')
+            ) {
+              merged.cycleResetAfterRoundId = undefined;
+              merged.cycleResetTimestamp = undefined;
             }
           }
           if (merged.levels !== undefined) {
@@ -1104,23 +1044,13 @@ export const useAppStore = create<AppState>()(
           sanitizedUpdate.adaptiveSensitivity =
             val === 'low' || val === 'medium' || val === 'high' || val === 'auto' ? val : 'auto';
         }
-        const nextSettings = { ...state.settings, ...sanitizedUpdate };
-
-        if (sanitizedUpdate.strategyMinWinRate !== undefined) {
-          const nextMinWinRate = nextSettings.strategyMinWinRate ?? 70;
-          const hist = state.isSimulationMode
-            ? (state.simulationHistoryBaccarat || [])
-            : (state.historyBaccarat || []);
-          const minedPatterns = mineBaccaratPatterns(hist, nextMinWinRate);
-          const minedStrats = convertMinedPatternsToStrategies(minedPatterns);
-          const nonMined = (state.strategiesBaccarat || []).filter(s => !s.id.startsWith('mined-baccarat-'));
-          const updatedBaccaratStrategies = [...nonMined, ...minedStrats];
-          return {
-            settings: nextSettings,
-            strategiesBaccarat: updatedBaccaratStrategies,
-            strategies: updatedBaccaratStrategies
-          };
+        if (sanitizedUpdate.autoEvolutionEnabled !== undefined) {
+          sanitizedUpdate.autoEvolutionEnabled = Boolean(sanitizedUpdate.autoEvolutionEnabled);
         }
+        if (sanitizedUpdate.autoBestManagementMode !== undefined) {
+          sanitizedUpdate.autoBestManagementMode = Boolean(sanitizedUpdate.autoBestManagementMode);
+        }
+        const nextSettings = { ...state.settings, ...sanitizedUpdate };
 
         return { settings: nextSettings };
       }),
@@ -1191,6 +1121,15 @@ export const useAppStore = create<AppState>()(
         };
       }),
 
+      applyCalibratedStrategies: (nextStrategies: Strategy[]) => set((state) => {
+        const deletedSet = new Set(state.deletedSystemStrategyIds || []);
+        const filtered = (nextStrategies || []).filter((s) => !deletedSet.has(s.id));
+        return {
+          strategiesBaccarat: filtered,
+          strategies: filtered
+        };
+      }),
+
       deleteStrategy: (id) => set((state) => {
         const nextBaccarat = (state.strategiesBaccarat || []).filter(s => s.id !== id);
         const updatedDeletedIds = Array.from(new Set([...(state.deletedSystemStrategyIds || []), id]));
@@ -1255,7 +1194,14 @@ export const useAppStore = create<AppState>()(
       }),
 
       toggleStrategy: (id) => set((state) => {
-        const toggleInList = (list: Strategy[]) => (list || []).map(s => s.id === id ? { ...s, isActive: !s.isActive } : s);
+        const toggleInList = (list: Strategy[]) => (list || []).map(s => s.id === id ? {
+          ...s,
+          isActive: !s.isActive,
+          rules: {
+            ...(s.rules || {}),
+            autoPausedByEvolution: false
+          }
+        } : s);
         const nextBaccarat = toggleInList(state.strategiesBaccarat || []);
         return {
           strategiesBaccarat: nextBaccarat,
@@ -1739,6 +1685,8 @@ export const useAppStore = create<AppState>()(
             const pStrat = persistedStrategiesList.find((x: any) => x && x.id === s.id);
             return {
               ...s,
+              isActive: pStrat?.isActive !== undefined ? pStrat.isActive : s.isActive,
+              rules: pStrat?.rules ? { ...s.rules, ...pStrat.rules } : s.rules,
               performance: pStrat?.performance || { winRate: 0, totalEntries: 0, wins: 0, losses: 0, roi: 0, maxDrawdown: 0 }
             };
           });
@@ -1811,7 +1759,9 @@ export const useAppStore = create<AppState>()(
           backtestLimitRoulette: Math.max(20000, persistedState.settings?.backtestLimitRoulette || 20000),
           backtestLimitBaccarat: Math.max(20000, persistedState.settings?.backtestLimitBaccarat || 20000),
           strategyMinWinRate: persistedState.settings?.strategyMinWinRate ?? 70,
-          strategyMinSamples: Math.max(0, Math.min(5000, Math.round(persistedState.settings?.strategyMinSamples ?? 1)))
+          strategyMinSamples: Math.max(0, Math.min(5000, Math.round(persistedState.settings?.strategyMinSamples ?? 1))),
+          autoEvolutionEnabled: persistedState.settings?.autoEvolutionEnabled !== false,
+          autoBestManagementMode: persistedState.settings?.autoBestManagementMode === true
         };
 
         if (combinedHistoryBaccarat && combinedHistoryBaccarat.length > 0) {
@@ -1837,6 +1787,10 @@ export const useAppStore = create<AppState>()(
         const normalizeBaccaratBankroll = (br: any) => {
           if (!br || !br.management) return br;
           const mgmt = { ...br.management };
+          // Preserve legacy 'fixed' without auto-migrating to Martingale; only fallback if completely missing
+          if (mgmt.mode === undefined || mgmt.mode === null || mgmt.mode === '') {
+            mgmt.mode = ManagementMode.MARTINGALE;
+          }
           if (mgmt.maxBet === 5000 || !mgmt.maxBet) {
             mgmt.maxBet = 999999999;
           }

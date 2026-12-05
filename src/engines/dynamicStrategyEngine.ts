@@ -7,7 +7,7 @@ export interface AdaptiveLog {
   timestamp: number;
   strategyId: string;
   strategyName: string;
-  type: 'creation' | 'improvement' | 'calibration';
+  type: 'creation' | 'improvement' | 'calibration' | 'evolution' | 'pruning';
   description: string;
   oldWinRate: number;
   newWinRate: number;
@@ -417,7 +417,8 @@ export const dynamicStrategyEngine = {
     managementConfig: ManagementConfig,
     minWinRateOverride?: number,
     adaptiveSensitivity?: AdaptiveSensitivity,
-    minSamplesOverride?: number
+    minSamplesOverride?: number,
+    maxWindowOverride?: number
   ): {
     newStrategies: Strategy[];
     logs: AdaptiveLog[];
@@ -987,7 +988,10 @@ export const dynamicStrategyEngine = {
         return 'P';
       };
 
-      const windowHistory = relevantHistory.slice(0, 300);
+      const effectiveWindow = maxWindowOverride !== undefined && maxWindowOverride > 0
+        ? Math.min(relevantHistory.length, Math.max(10, Math.round(maxWindowOverride)))
+        : 300;
+      const windowHistory = relevantHistory.slice(0, effectiveWindow);
       const firstTs = windowHistory[0]?.timestamp || 0;
       const lastTs = windowHistory[windowHistory.length - 1]?.timestamp || 0;
       const orderedChrono = firstTs > 0 && lastTs > 0 && firstTs < lastTs

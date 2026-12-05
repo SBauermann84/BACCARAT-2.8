@@ -1,8 +1,9 @@
 import React from 'react';
-import { Shield, TrendingUp, DollarSign, Layers, Sliders, ChevronDown, Lock } from 'lucide-react';
+import { Shield, TrendingUp, DollarSign, Layers, Sliders, ChevronDown, Lock, Sparkles } from 'lucide-react';
 import { Bankroll, ManagementConfig, ManagementMode, GameType } from '../types';
 import { ChipSelector } from './ChipSelector';
 import { getManagementLevelSummary } from '../engines/progressionEngine';
+import { AutoBestModeSyncStatus } from '../engines/autoManagementSync';
 
 interface DecimalCommaInputProps {
   className?: string;
@@ -62,13 +63,26 @@ interface QuickManagementBarProps {
   management: ManagementConfig;
   updateManagement: (update: Partial<ManagementConfig>) => void;
   gameType: GameType;
+  autoBestModeEnabled?: boolean;
+  onToggleAutoBestMode?: (enabled: boolean) => void;
+  rankedBestManagement?: {
+    mode: ManagementMode;
+    label: string;
+  } | null;
+  autoSyncStatus?: AutoBestModeSyncStatus;
+  isCycleZeroed?: boolean;
 }
 
 export const QuickManagementBar: React.FC<QuickManagementBarProps> = React.memo(({
   bankroll,
   updateBankroll,
   management,
-  updateManagement
+  updateManagement,
+  autoBestModeEnabled = false,
+  onToggleAutoBestMode,
+  rankedBestManagement,
+  autoSyncStatus = 'disabled',
+  isCycleZeroed = true
 }) => {
 
   return (
@@ -176,35 +190,87 @@ export const QuickManagementBar: React.FC<QuickManagementBarProps> = React.memo(
               <Sliders size={14} />
             </div>
             <div className="flex-1 min-w-0">
-              <span className="text-[9px] text-white/40 uppercase font-bold block leading-none mb-1">Modo de Gestão</span>
+              <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
+                <span className="text-[9px] text-white/40 uppercase font-bold block leading-none whitespace-nowrap">Modo de Gestão</span>
+                {onToggleAutoBestMode && (
+                  <button
+                    type="button"
+                    aria-pressed={autoBestModeEnabled}
+                    aria-label="Sincronizar automaticamente com 1º lugar dos 18 Modos IA em G0"
+                    onClick={() => onToggleAutoBestMode(!autoBestModeEnabled)}
+                    title={
+                      autoBestModeEnabled
+                        ? 'Auto 1º IA ativo: usa o 1º dos 18 Modos IA, trocando apenas quando o ciclo estiver zerado (G0).'
+                        : 'Ativar troca automática para o 1º dos 18 Modos IA (apenas em G0).'
+                    }
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-tight border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      autoBestModeEnabled
+                        ? 'bg-[#c6a34f]/20 border-[#c6a34f]/60 text-[#c6a34f]'
+                        : 'bg-white/5 border-white/10 text-white/55 hover:text-white hover:border-white/25'
+                    }`}
+                  >
+                    <Sparkles size={10} className="shrink-0" />
+                    <span>{autoBestModeEnabled ? 'Auto 1º IA: ON' : 'Auto 1º IA'}</span>
+                  </button>
+                )}
+              </div>
               <div className="relative">
-                <select
-                  value={management.mode}
-                  onChange={(e) => updateManagement({ mode: e.target.value as ManagementMode })}
-                  className="w-full bg-transparent border-none p-0 font-bold text-xs text-stone-100 outline-none cursor-pointer focus:ring-0 pr-5 appearance-none font-sans uppercase tracking-tight"
-                >
-                  <option value={ManagementMode.FIXED} className="bg-neutral-900 text-stone-300">Mão Fixa</option>
-                  <option value={ManagementMode.MARTINGALE} className="bg-neutral-900 text-stone-300">Martingale</option>
-                  <option value={ManagementMode.SOROS} className="bg-neutral-900 text-stone-300">Soros</option>
-                  <option value={ManagementMode.REVERSE_MARTINGALE} className="bg-neutral-900 text-stone-300">Martingale Reverso</option>
-                  <option value={ManagementMode.SYSTEM_1326} className="bg-neutral-900 text-stone-300">Sistema 1-3-2-6</option>
-                  <option value={ManagementMode.FIBONACCI} className="bg-neutral-900 text-stone-300">Fibonacci</option>
-                  <option value={ManagementMode.D_ALEMBERT} className="bg-neutral-900 text-stone-300">D'Alembert</option>
-                  <option value={ManagementMode.OSCARS_GRIND} className="bg-neutral-900 text-stone-300">Oscar's Grind</option>
-                  <option value={ManagementMode.CYCLIC} className="bg-neutral-900 text-stone-300">Ciclos (Cyclic)</option>
-                  <option value={ManagementMode.LABOUCHERE} className="bg-neutral-900 text-stone-300">Labouchere</option>
-                  <option value={ManagementMode.KELLY_CRITERION} className="bg-neutral-900 text-stone-300">Critério de Kelly</option>
-                  <option value={ManagementMode.SISTEMA_2_GANHOS} className="bg-neutral-900 text-stone-300">2 Ganhos</option>
-                  <option value={ManagementMode.SISTEMA_2U_REC1} className="bg-neutral-900 text-stone-300">Sistema +2U / -1U</option>
-                  <option value={ManagementMode.NIVEL_FIXO_RECUPERACAO} className="bg-neutral-900 text-stone-300">NFR84</option>
-                  <option value={ManagementMode.STAR_2_2} className="bg-neutral-900 text-stone-300">Star 2.2</option>
-                  <option value={ManagementMode.STAR_2_0} className="bg-neutral-900 text-stone-300">Star 2.0</option>
-                  <option value={ManagementMode.DUTCH} className="bg-neutral-900 text-stone-300">Holandês</option>
-                  <option value={ManagementMode.PADOVAN} className="bg-neutral-900 text-stone-300">Padovan</option>
-                  <option value={ManagementMode.OSCAR_GRID_ULTIMATE} className="bg-neutral-900 text-stone-300">Oscar Grid Ultimate (1–100)</option>
-                </select>
+                {(() => {
+                  const isValidMode = Object.values(ManagementMode).includes(management.mode);
+                  return (
+                    <select
+                      aria-label="Modo de Gestão"
+                      value={isValidMode ? management.mode : ''}
+                      onChange={(e) => updateManagement({ mode: e.target.value as ManagementMode })}
+                      className={`w-full bg-transparent border-none p-0 font-bold text-xs outline-none cursor-pointer focus:ring-0 pr-5 appearance-none font-sans uppercase tracking-tight ${
+                        isValidMode ? 'text-stone-100' : 'text-amber-300'
+                      }`}
+                    >
+                      {!isValidMode && (
+                        <option value="" disabled className="bg-neutral-900 text-amber-300">
+                          Selecionar modo (18 Modos IA)...
+                        </option>
+                      )}
+                      <option value={ManagementMode.MARTINGALE} className="bg-neutral-900 text-stone-300">Martingale</option>
+                      <option value={ManagementMode.SOROS} className="bg-neutral-900 text-stone-300">Soros</option>
+                      <option value={ManagementMode.REVERSE_MARTINGALE} className="bg-neutral-900 text-stone-300">Martingale Reverso</option>
+                      <option value={ManagementMode.SYSTEM_1326} className="bg-neutral-900 text-stone-300">Sistema 1-3-2-6</option>
+                      <option value={ManagementMode.FIBONACCI} className="bg-neutral-900 text-stone-300">Fibonacci</option>
+                      <option value={ManagementMode.D_ALEMBERT} className="bg-neutral-900 text-stone-300">D'Alembert</option>
+                      <option value={ManagementMode.OSCARS_GRIND} className="bg-neutral-900 text-stone-300">Oscar's Grind</option>
+                      <option value={ManagementMode.CYCLIC} className="bg-neutral-900 text-stone-300">Ciclos (Cyclic)</option>
+                      <option value={ManagementMode.LABOUCHERE} className="bg-neutral-900 text-stone-300">Labouchere</option>
+                      <option value={ManagementMode.KELLY_CRITERION} className="bg-neutral-900 text-stone-300">Critério de Kelly</option>
+                      <option value={ManagementMode.SISTEMA_2_GANHOS} className="bg-neutral-900 text-stone-300">2 Ganhos</option>
+                      <option value={ManagementMode.SISTEMA_2U_REC1} className="bg-neutral-900 text-stone-300">Sistema +2U / -1U</option>
+                      <option value={ManagementMode.NIVEL_FIXO_RECUPERACAO} className="bg-neutral-900 text-stone-300">NFR84</option>
+                      <option value={ManagementMode.STAR_2_2} className="bg-neutral-900 text-stone-300">Star 2.2</option>
+                      <option value={ManagementMode.STAR_2_0} className="bg-neutral-900 text-stone-300">Star 2.0</option>
+                      <option value={ManagementMode.DUTCH} className="bg-neutral-900 text-stone-300">Holandês</option>
+                      <option value={ManagementMode.PADOVAN} className="bg-neutral-900 text-stone-300">Padovan</option>
+                      <option value={ManagementMode.OSCAR_GRID_ULTIMATE} className="bg-neutral-900 text-stone-300">Oscar Grid Ultimate (1–100)</option>
+                    </select>
+                  );
+                })()}
                 <ChevronDown size={12} className="text-white/40 absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
+              {autoBestModeEnabled && (
+                <div className="mt-1 text-[10px] leading-tight font-medium">
+                  {autoSyncStatus === 'deferred_mid_cycle' && rankedBestManagement ? (
+                    <span className="text-amber-300">
+                      Ciclo ativo · Aguardando G0 → {rankedBestManagement.label}
+                    </span>
+                  ) : autoSyncStatus === 'no_candidate' ? (
+                    <span className="text-white/50">
+                      Auto 1º IA ativo · Aguardando mín. 6 rodadas
+                    </span>
+                  ) : (
+                    <span className="text-emerald-400">
+                      1º dos 18 Modos IA · {isCycleZeroed ? 'G0 pronto' : 'Ciclo ativo'}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { GameType, ManagementMode, ManagementConfig, Bankroll } from '../types';
 import { Calculator, Target, Info, Sparkles, BookOpen, X, Plus, Minus, CheckCircle, AlertTriangle } from 'lucide-react';
 import { clampManagementLevels } from '../engines/progressionEngine';
+import { AutoBestModeSyncStatus } from '../engines/autoManagementSync';
 import { ChipSelector } from './ChipSelector';
 
 interface ManagementPanelProps {
@@ -11,11 +12,34 @@ interface ManagementPanelProps {
   onChange: (update: Partial<ManagementConfig>) => void;
   onBankrollChange: (update: Partial<Bankroll>) => void;
   positionCount?: number;
+  autoBestModeEnabled?: boolean;
+  onToggleAutoBestMode?: (enabled: boolean) => void;
+  rankedBestManagement?: {
+    mode: ManagementMode;
+    label: string;
+  } | null;
+  autoSyncStatus?: AutoBestModeSyncStatus;
+  isCycleZeroed?: boolean;
 }
 
-export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankroll, history, onChange, onBankrollChange, positionCount }) => {
+export const ManagementPanel: React.FC<ManagementPanelProps> = ({
+  config,
+  bankroll,
+  history,
+  onChange,
+  onBankrollChange,
+  positionCount,
+  autoBestModeEnabled = false,
+  onToggleAutoBestMode,
+  rankedBestManagement,
+  autoSyncStatus = 'disabled',
+  isCycleZeroed = true
+}) => {
   const [showGuide, setShowGuide] = useState(false);
-  const [selectedGuideMode, setSelectedGuideMode] = useState<ManagementMode>(config.mode);
+  const isValidConfigMode = Object.values(ManagementMode).includes(config.mode);
+  const [selectedGuideMode, setSelectedGuideMode] = useState<ManagementMode>(
+    isValidConfigMode ? config.mode : ManagementMode.MARTINGALE
+  );
 
   const isRoulette = false;
 
@@ -27,7 +51,6 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
     { id: ManagementMode.PADOVAN, label: 'Sequência de Padovan', desc: 'Progressão suave [1,1,1,2,2,3,4,5,7,9,12...]U.' },
     { id: ManagementMode.SOROS, label: 'Soros', desc: 'Alavancagem de lucros.' },
     { id: ManagementMode.FIBONACCI, label: 'Fibonacci', desc: 'Progressão matemática suave.' },
-    { id: ManagementMode.FIXED, label: 'Mão Fixa', desc: 'Consistência linear.' },
     { id: ManagementMode.CYCLIC, label: 'Sistema de Ciclos (Cyclic)', desc: 'Ciclos sequenciais de multiplicadores.' },
     { id: ManagementMode.SISTEMA_2_GANHOS, label: 'Sistema 2 Ganhos', desc: 'Win 2 seguidas recua -1U | Loss +1U.' },
     { id: ManagementMode.SISTEMA_2U_REC1, label: 'Sistema +2U / -1U', desc: 'Loss +2U | Win no gale -1U.' },
@@ -42,16 +65,6 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
   ];
 
   const guideData = {
-    [ManagementMode.FIXED]: {
-      name: 'Mão Fixa (Fixed Bet)',
-      risk: 'Baixo',
-      riskColor: 'text-green-400 bg-green-400/10 border-green-400/20',
-      objective: 'Consistência linear e proteção absoluta do capital.',
-      howItWorks: 'Todas as apostas têm exatamente o mesmo valor, independentemente se você ganhou ou perdeu a rodada anterior. Não há progressões ou aumentos.',
-      pros: 'Mínimo risco de quebrar a banca rapidamente, fácil de executar e ideal para iniciantes ou estratégias de alta assertividade.',
-      contras: 'Recuperação lenta de prejuízos. Exige uma taxa de acerto estritamente superior a 50% (em apostas de 1:1) para gerar lucro a longo prazo.',
-      example: 'Você aposta R$ 10. Se vencer, ganha R$ 10 e aposta R$ 10 na próxima. Se perder, perde R$ 10 e continua apostando R$ 10.'
-    },
     [ManagementMode.MARTINGALE]: {
       name: 'Martingale Original (Clássico 2x)',
       risk: 'Extremo',
@@ -323,7 +336,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
               <button
                 type="button"
                 onClick={() => {
-                  setSelectedGuideMode(config.mode);
+                  setSelectedGuideMode(isValidConfigMode ? config.mode : ManagementMode.MARTINGALE);
                   setShowGuide(true);
                 }}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#c6a34f]/10 text-[#c6a34f] text-[10px] font-black uppercase tracking-wider border border-[#c6a34f]/20 hover:bg-[#c6a34f]/20 transition-all cursor-pointer"
@@ -331,6 +344,44 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
                 <BookOpen size={12} /> Guia de Gestões
               </button>
             </div>
+
+            {!isValidConfigMode && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-amber-950/50 border border-amber-500/35 text-amber-200 text-xs leading-snug">
+                Configuração antiga detectada (<strong>Mão Fixa</strong> removida). Escolha abaixo um dos 18 modos ou veja o ideal para cada estratégia na aba <strong>18 Modos IA</strong>.
+              </div>
+            )}
+
+            {onToggleAutoBestMode && (
+              <div className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 transition-colors ${
+                autoBestModeEnabled
+                  ? 'bg-[#c6a34f]/10 border-[#c6a34f]/40'
+                  : 'bg-black/25 border-white/10'
+              }`}>
+                <div className="min-w-0 space-y-0.5">
+                  <span className="text-[10px] text-[#c6a34f] font-black uppercase tracking-wider flex items-center gap-1.5">
+                    <Sparkles size={12} /> Auto · 1º Lugar dos 18 Modos IA (Somente em G0)
+                  </span>
+                  <span className="text-[10px] text-zinc-300 block leading-snug">
+                    {autoBestModeEnabled
+                      ? autoSyncStatus === 'deferred_mid_cycle' && rankedBestManagement
+                        ? `Ciclo em andamento — aguardando retornar a G0 para trocar para ${rankedBestManagement.label}.`
+                        : rankedBestManagement
+                          ? `Sincronizado com ${rankedBestManagement.label} (${isCycleZeroed ? 'ciclo em G0' : 'aguardando G0'}).`
+                          : 'Ativo: usa o 1º colocado assim que houver mín. 6 rodadas.'
+                      : 'Quando ativado, seleciona sempre o 1º colocado do Ranking Automático apenas quando o ciclo estiver zerado (G0 / mão inicial).'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-pressed={autoBestModeEnabled}
+                  aria-label="Ativar modo automático pelo 1º dos 18 Modos IA"
+                  onClick={() => onToggleAutoBestMode(!autoBestModeEnabled)}
+                  className={`w-12 h-6 rounded-full p-1 transition-all cursor-pointer shrink-0 ${autoBestModeEnabled ? 'bg-[#c6a34f]' : 'bg-zinc-800'}`}
+                >
+                  <div className={`w-4 h-4 rounded-full bg-white transition-all ${autoBestModeEnabled ? 'translate-x-[22px]' : 'translate-x-0'}`} />
+                </button>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-4 flex-1 content-start">
                <div className="col-span-2">
@@ -405,7 +456,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({ config, bankro
                </div>
 
                {/* Comportamento no Limite de Níveis */}
-               {config.mode !== ManagementMode.FIXED && config.mode !== ManagementMode.KELLY_CRITERION && (
+               {config.mode !== ManagementMode.KELLY_CRITERION && (
                  <div className="col-span-2 flex items-center justify-between p-3.5 rounded-2xl bg-black/25 border border-white/10">
                     <div>
                       <span className="text-[10px] text-zinc-100 font-bold uppercase block">

@@ -128,7 +128,7 @@ test('strategyEngine fires signals conditionally for sequencePattern and handles
   assert.equal(signals.length, 1);
   assert.equal(signals[0].entry, 'TIE');
 
-  const bt = runBacktest(history, tieStrat, { ...defaultConfig, mode: ManagementMode.FIXED, initialBet: 10 });
+  const bt = runBacktest(history, tieStrat, { ...defaultConfig, mode: ManagementMode.MARTINGALE, levels: 0, initialBet: 10 });
   assert.equal(bt.wins, 3);
   assert.equal(bt.losses, 0);
   assert.equal(bt.totalProfit, 240);
@@ -147,7 +147,9 @@ test('runManagementModesComparison evaluates all 18 modes with 1% initial bet an
   assert.equal(summary.initialBet, 10);
   assert.equal(summary.target10Amount, 1100);
   assert.equal(summary.stopLoss50Amount, 500);
+  assert.equal(summary.modes.length, 18);
   assert.equal(summary.modes.length, Object.values(ManagementMode).length);
+  assert.ok(!summary.modes.some((m) => (m.mode as string) === 'fixed'));
   assert.ok(summary.bestOverallMode !== null);
   assert.ok(summary.bestLowRiskMode !== null);
 
@@ -1297,8 +1299,138 @@ test('strategyEngine.findStrategySignalsSync enforces minWinRate and minSamples 
   );
 });
 
+test('runManagementModesComparison tests all 18 modes per active and paused pattern/strategy with topManagementModes and no paused leakage', () => {
+  const chrono: Array<'P' | 'B' | 'T'> = [];
+  for (let i = 0; i < 16; i++) {
+    // Pattern ['P', 'P'] -> 'B' hits strongly; ['B', 'B'] -> 'T' hits on Tie (8:1)
+    chrono.push('P', 'P', 'B', 'B', 'B', 'T');
+  }
+  const history = makeBaccaratHistoryNewestFirst(chrono);
 
+  const activeEvenStrat: Strategy = {
+    id: 'active-pp-banker',
+    name: 'Ativa PP -> Banker',
+    gameType: GameType.BACCARAT,
+    isActive: true,
+    rules: {
+      sequencePattern: ['P', 'P'],
+      predictedEntry: 'BANKER',
+      bets: [{ type: 'even_chance', target: 'banker', amount: 1 }]
+    },
+    performance: { winRate: 0, totalEntries: 0, wins: 0, losses: 0, roi: 0, maxDrawdown: 0 }
+  };
 
+  const pausedTieStrat: Strategy = {
+    id: 'paused-bb-tie',
+    name: 'Pausada BB -> Tie',
+    gameType: GameType.BACCARAT,
+    isActive: false,
+    rules: {
+      sequencePattern: ['B', 'B'],
+      predictedEntry: 'TIE',
+      bets: [{ type: 'even_chance', target: 'tie', amount: 1 }]
+    },
+    performance: { winRate: 0, totalEntries: 0, wins: 0, losses: 0, roi: 0, maxDrawdown: 0 }
+  };
 
+  const combinedWithPausedEvaluated = runManagementModesComparison(history, GameType.BACCARAT, 1000, {
+    strategies: [activeEvenStrat, pausedTieStrat],
+    sourceMode: 'CREATED_STRATEGIES',
+    includePausedStrategies: true,
+    includeZeroEntrySummaries: true
+  });
 
+  const combinedActiveOnly = runManagementModesComparison(history, GameType.BACCARAT, 1000, {
+    strategies: [activeEvenStrat],
+    sourceMode: 'CREATED_STRATEGIES'
+  });
 
+  assert.equal(combinedWithPausedEvaluated.modes.length, 18, 'Global ranking must evaluate all 18 modes');
+  assert.equal(
+    combinedWithPausedEvaluated.signalsAnalyzed,
+    combinedActiveOnly.signalsAnalyzed,
+    'Paused strategies must NOT leak into global CREATED_STRATEGIES stream even when includePausedStrategies=true'
+  );
+
+  const activeSummary = combinedWithPausedEvaluated.strategySummaries.find(s => s.id === 'active-pp-banker');
+  const pausedSummary = combinedWithPausedEvaluated.strategySummaries.find(s => s.id === 'paused-bb-tie');
+
+  assert.ok(activeSummary, 'Active strategy summary must be present');
+  assert.ok(pausedSummary, 'Paused strategy summary must also be evaluated across all 18 modes');
+  assert.equal(pausedSummary!.isActive, false);
+  assert.ok(pausedSummary!.totalEntries >= 10, `Paused strategy should collect entries, got ${pausedSummary!.totalEntries}`);
+  assert.ok(activeSummary!.topManagementModes && activeSummary!.topManagementModes.length === 3, 'Active strategy should expose Top 3 ideal modes');
+  assert.ok(pausedSummary!.topManagementModes && pausedSummary!.topManagementModes.length === 3, 'Paused strategy should expose Top 3 ideal modes');
+  assert.equal(
+    activeSummary!.bestManagementMode,
+    activeSummary!.topManagementModes![0].mode,
+    'bestManagementMode must match #1 in topManagementModes'
+  );
+  assert.ok(
+    pausedSummary!.topManagementModes![0].score >= pausedSummary!.topManagementModes![1].score &&
+      pausedSummary!.topManagementModes![1].score >= pausedSummary!.topManagementModes![2].score,
+    'topManagementModes must be ordered descending by score'
+  );
+
+  // Clicking the paused strategy card filters the 18-mode table to that specific strategy
+  const pausedSpecific = runManagementModesComparison(history, GameType.BACCARAT, 1000, {
+    strategies: [activeEvenStrat, pausedTieStrat],
+    sourceMode: 'paused-bb-tie',
+    includePausedStrategies: true
+  });
+  assert.equal(pausedSpecific.modes.length, 18, 'Specific paused strategy comparison must evaluate all 18 modes');
+  assert.equal(pausedSpecific.bestOverallMode?.mode, pausedSummary!.bestManagementMode);
+});
+
+test('useAppStore persist merge does NOT blindly migrate legacy fixed mode to Martingale', async () => {
+  const { useAppStore } = await import('../store/useAppStore');
+  const persistOpts = (useAppStore as any).persist?.getOptions?.();
+  assert.ok(persistOpts && typeof persistOpts.merge === 'function', 'Persist merge option must be exposed');
+
+  const current = useAppStore.getState();
+  const legacyPersistedState = {
+    bankrollBaccarat: {
+      ...current.bankrollBaccarat,
+      management: {
+        ...current.bankrollBaccarat.management,
+        mode: 'fixed'
+      }
+    },
+    strategiesBaccarat: [
+      {
+        id: 'legacy-fixed-strat',
+        name: 'Legacy Fixed Strat',
+        gameType: GameType.BACCARAT,
+        isActive: true,
+        rules: { progressionMode: 'fixed', sequencePattern: ['P', 'P'], predictedEntry: 'BANKER' },
+        management: {
+          mode: 'fixed',
+          profile: RiskProfile.MODERATE,
+          initialBet: 10,
+          levels: 5,
+          gameTarget: GameType.BACCARAT
+        },
+        performance: { winRate: 0, totalEntries: 0, wins: 0, losses: 0, roi: 0, maxDrawdown: 0 }
+      }
+    ]
+  };
+
+  const merged = persistOpts.merge(legacyPersistedState, current);
+  assert.equal(
+    merged.bankrollBaccarat.management.mode,
+    'fixed',
+    'Legacy bankroll mode "fixed" must NOT be silently auto-migrated to Martingale'
+  );
+  const mergedStrat = merged.strategiesBaccarat.find((s: Strategy) => s.id === 'legacy-fixed-strat');
+  assert.ok(mergedStrat, 'Legacy strategy must be preserved');
+  assert.equal(
+    mergedStrat.management?.mode,
+    'fixed',
+    'Legacy strategy management.mode "fixed" must NOT be silently auto-migrated to Martingale'
+  );
+  assert.equal(
+    mergedStrat.rules?.progressionMode,
+    'fixed',
+    'Legacy strategy rules.progressionMode "fixed" must NOT be silently auto-migrated to Martingale'
+  );
+});

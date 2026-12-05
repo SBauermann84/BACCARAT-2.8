@@ -17,7 +17,7 @@ import { getEnrichedRules } from './lib/rulesEnricher';
 import { trendAnalysisEngine } from './engines/trendAnalysisEngine';
 import { TrendAnalysisPanel } from './components/TrendAnalysisPanel';
 import { DistributionStatsPanel } from './components/DistributionStatsPanel';
-import { dynamicStrategyEngine, AdaptiveLog, STRATEGY_EXPLANATIONS, getStrategyExplanation, resolveAdaptiveSensitivityProfile } from './engines/dynamicStrategyEngine';
+import { AdaptiveLog, getStrategyExplanation, resolveAdaptiveSensitivityProfile } from './engines/dynamicStrategyEngine';
 import { COLOR_MAP } from './constants';
 import { PwaInstallWidget } from './components/PwaInstallWidget';
 import { SystemDiagnosticsPanel } from './components/SystemDiagnosticsPanel';
@@ -31,7 +31,15 @@ import { strategyMeetsThresholds } from './utils/strategyFilter';
 
 import { Activity, Clock, Trash2, History as HistoryIcon, CheckCircle2, ShieldCheck, Plus, Minus, Settings, Edit3, BookOpen, TrendingUp, Calculator, Target, DollarSign, Percent, Scale, Sparkles, Award, ShieldAlert, Download, Trophy, AlertTriangle, RotateCcw, RefreshCw, Search, Filter, Grid, List, Cpu, Layers, Zap, Check, Flame, PauseCircle, PlayCircle, ChevronRight, Compass, BarChart3, FlaskConical } from 'lucide-react';
 import { runBacktest, runBacktestAsync, getStrategyPositionCount, StrategyBaseSummary } from './engines/backtestEngine';
-import { runManagementModesComparisonAsync } from './engines/managementComparisonAsync';
+import { runManagementModesComparisonAsync, runUnifiedCalibrationAsync } from './engines/managementComparisonAsync';
+import {
+  getModes18SyncParams,
+  isCycleZeroedForModeSwitch,
+  MODES18_PARAMS_CHANGED_EVENT,
+  resolveAutoBestManagementModeTransition
+} from './engines/autoManagementSync';
+import { CustomStrategySuggestion } from './engines/strategyEvolutionEngine';
+import { invertBaccaratEntryLabel, normalizeDelayThreshold } from './engines/baccaratSystemRules';
 import { MotionConfig } from 'motion/react';
 import StrategyEditor from './components/StrategyEditor';
 import { NotificationAlerts, AlertsHistoryPanel, BacktestAlert } from './components/NotificationAlerts';
@@ -139,6 +147,9 @@ export default function App() {
     setEditingStrategyId,
     historyRoulette,
     historyBaccarat,
+    isSimulationMode,
+    simulationHistoryBaccarat,
+    applyCalibratedStrategies,
     resetHistory,
     resetBacktestHistory,
     seedHistory,
@@ -146,7 +157,9 @@ export default function App() {
     seedGameHistory,
     setBacktestLimit,
     masterReset,
-    loadDailyStats
+    loadDailyStats,
+    rankedBestManagement,
+    setRankedBestManagement
   } = useAppStore(
     useShallow((state) => ({
       gameType: state.gameType,
@@ -166,11 +179,14 @@ export default function App() {
       deleteAllCustomStrategies: state.deleteAllCustomStrategies,
       addStrategy: state.addStrategy,
       updateStrategy: state.updateStrategy,
+      applyCalibratedStrategies: state.applyCalibratedStrategies,
       updateBankroll: state.updateBankroll,
       editingStrategyId: state.editingStrategyId,
       setEditingStrategyId: state.setEditingStrategyId,
       historyRoulette: state.historyRoulette,
       historyBaccarat: state.historyBaccarat,
+      isSimulationMode: state.isSimulationMode,
+      simulationHistoryBaccarat: state.simulationHistoryBaccarat,
       resetHistory: state.resetHistory,
       resetBacktestHistory: state.resetBacktestHistory,
       seedHistory: state.seedHistory,
@@ -178,14 +194,21 @@ export default function App() {
       seedGameHistory: state.seedGameHistory,
       setBacktestLimit: state.setBacktestLimit,
       masterReset: state.masterReset,
-      loadDailyStats: state.loadDailyStats
+      loadDailyStats: state.loadDailyStats,
+      rankedBestManagement: state.rankedBestManagement,
+      setRankedBestManagement: state.setRankedBestManagement
     }))
   );
 
-  // Only subscribe App.tsx to the 20k collector while viewing the Estratégias tab so live clicks don't re-render App.tsx redundantly
+  // Only subscribe App.tsx to the 20k collector array while viewing Estratégias; subscribe to lightweight signature everywhere else
   const backtestHistoryBaccarat = useAppStore((state) =>
     activeTab === 'strategies' ? state.backtestHistoryBaccarat : EMPTY_GAME_RESULTS
   );
+  const fullBacktestHistorySig = useAppStore((state) => {
+    const bt = state.backtestHistoryBaccarat;
+    const len = bt?.length || 0;
+    return len > 0 ? `${len}:${bt[0]?.id || ''}:${bt[len - 1]?.id || ''}` : '0';
+  });
 
   React.useEffect(() => {
     loadDailyStats();
@@ -203,6 +226,7 @@ export default function App() {
 
   const minStrategyWinRate = settings?.strategyMinWinRate ?? 70;
   const adaptiveSensitivity: AdaptiveSensitivity = settings?.adaptiveSensitivity ?? 'auto';
+  const autoEvolutionEnabled = settings?.autoEvolutionEnabled !== false;
   const [winRateInput, setWinRateInput] = React.useState<string>(String(minStrategyWinRate));
 
   React.useEffect(() => {
@@ -233,8 +257,6 @@ export default function App() {
   const [manualBaccaratTarget, setManualBaccaratTarget] = React.useState<BaccaratManualTarget>('AUTO');
 
   const liveCalibrationTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const calibrationChunkTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const calibrationRunTokenRef = React.useRef(0);
   const [backtestResultRoulette, setBacktestResultRoulette] = React.useState<any>(null);
   const [backtestResultBaccarat, setBacktestResultBaccarat] = React.useState<any>(null);
 
@@ -289,14 +311,14 @@ export default function App() {
 
   const [selectedBacktestManagementModeRoulette, setSelectedBacktestManagementModeRoulette] = React.useState<ManagementMode>(() => {
     const cached = safeStorage.getItem('selectedBacktestManagementModeRoulette_v3');
-    return cached && Object.values(ManagementMode).includes(cached as ManagementMode)
+    return cached && (Object.values(ManagementMode).includes(cached as ManagementMode) || cached === 'fixed')
       ? (cached as ManagementMode)
       : ManagementMode.MARTINGALE;
   });
 
   const [selectedBacktestManagementModeBaccarat, setSelectedBacktestManagementModeBaccarat] = React.useState<ManagementMode>(() => {
     const cached = safeStorage.getItem('selectedBacktestManagementModeBaccarat_v3');
-    return cached && Object.values(ManagementMode).includes(cached as ManagementMode)
+    return cached && (Object.values(ManagementMode).includes(cached as ManagementMode) || cached === 'fixed')
       ? (cached as ManagementMode)
       : ManagementMode.MARTINGALE;
   });
@@ -599,7 +621,7 @@ export default function App() {
       } else if (mode === ManagementMode.OSCAR_GRID_ULTIMATE) {
         individualBetSize = effectiveChip * getOscarGridUnitsForLevel(i + 1);
       } else {
-        // FIXED, OSCARS_GRIND (stays 1U on losses)
+        // OSCARS_GRIND (stays 1U on losses)
         individualBetSize = effectiveChip;
       }
 
@@ -942,44 +964,186 @@ export default function App() {
   const [baccaratMCProgress, setBaccaratMCProgress] = React.useState(0);
   const [baccaratMCResults, setBaccaratMCResults] = React.useState<any>(null);
 
-  // Lazily evaluate full-sample ROI + best management mode asynchronously via Web Worker only when viewing Estratégias tab
+  // Unified full-history Web Worker calibration (runs immediately on save, spin, import, or setting changes)
   const [strategySummaryById, setStrategySummaryById] = React.useState<Map<string, StrategyBaseSummary>>(() => new Map());
+  const [customSuggestionsById, setCustomSuggestionsById] = React.useState<Map<string, CustomStrategySuggestion>>(() => new Map());
+  const [calibrationTrigger, setCalibrationTrigger] = React.useState<number>(0);
+  const manualScanRequestedRef = React.useRef<boolean>(false);
+
+  const structuralStrategiesSig = React.useMemo(() => {
+    const list = (strategiesBaccarat && strategiesBaccarat.length > 0 ? strategiesBaccarat : strategies) || [];
+    return list
+      .filter((s) => s.gameType === GameType.BACCARAT)
+      .map((s) => [
+        s.id,
+        s.isActive ? '1' : '0',
+        s.name,
+        s.rules?.predictedEntry ?? '',
+        s.rules?.invertTarget ? '1' : '0',
+        s.rules?.delayThreshold ?? '',
+        s.rules?.autoPausedByEvolution ? '1' : '0',
+        (s.management?.mode as string) ?? '',
+        (s.rules?.progressionMode as string) ?? '',
+        JSON.stringify(s.rules?.baccaratPattern || null),
+        JSON.stringify(s.rules?.sequencePattern || null),
+        JSON.stringify(s.rules?.bets || null)
+      ].join(':'))
+      .join('|');
+  }, [strategiesBaccarat, strategies]);
+
+  const historyCalibrationSig = React.useMemo(() => {
+    const liveHist = historyBaccarat || [];
+    const simHist = simulationHistoryBaccarat || [];
+    const liveSig = liveHist.length > 0 ? `${liveHist.length}:${liveHist[0]?.id || ''}` : '0';
+    const simSig = simHist.length > 0 ? `${simHist.length}:${simHist[0]?.id || ''}` : '0';
+    return `${isSimulationMode ? 'sim' : 'live'}|${liveSig}|${simSig}|${fullBacktestHistorySig}`;
+  }, [isSimulationMode, historyBaccarat, simulationHistoryBaccarat, fullBacktestHistorySig]);
 
   React.useEffect(() => {
-    if (activeTab !== 'strategies') return;
-    const sourceHist = (backtestHistoryBaccarat && backtestHistoryBaccarat.length >= 6)
-      ? backtestHistoryBaccarat
-      : historyBaccarat;
-    if (!sourceHist || sourceHist.length < 6) {
-      setStrategySummaryById(new Map());
-      return;
-    }
-
     const controller = new AbortController();
-    const baccaratStrats = ((strategiesBaccarat && strategiesBaccarat.length > 0 ? strategiesBaccarat : strategies) || [])
-      .filter(s => s.gameType === GameType.BACCARAT)
-      .map(s => ({ ...s, isActive: true }));
-
     const timer = setTimeout(() => {
-      runManagementModesComparisonAsync(
-        sourceHist.slice(0, 1500),
-        GameType.BACCARAT,
-        bankroll.initialBalance || 1000,
-        { strategies: baccaratStrats, sourceMode: 'AI_ONLY' },
+      const st = useAppStore.getState();
+      const isSim = st.isSimulationMode;
+      const sessionHist = isSim ? (st.simulationHistoryBaccarat || []) : (st.historyBaccarat || []);
+      const accumulatedBt = !isSim ? (st.backtestHistoryBaccarat || []) : [];
+      const sourceHist =
+        !isSim &&
+        accumulatedBt.length > 0 &&
+        (accumulatedBt.length > sessionHist.length || (accumulatedBt[0]?.timestamp || 0) >= (sessionHist[0]?.timestamp || 0))
+          ? accumulatedBt
+          : sessionHist;
+
+      const baccaratStrats = (st.strategiesBaccarat && st.strategiesBaccarat.length > 0
+        ? st.strategiesBaccarat
+        : st.strategies) || [];
+
+      const activeMgmt =
+        (isSim ? st.simulationBankrollBaccarat?.management : st.bankrollBaccarat?.management) ||
+        st.bankroll.management;
+
+      if (!sourceHist || sourceHist.length < 6) {
+        setStrategySummaryById(new Map());
+        setCustomSuggestionsById(new Map());
+        if (sourceHist.length === 0) {
+          const hasNonZero = baccaratStrats.some((s) => (s.performance?.totalEntries || 0) > 0);
+          if (hasNonZero) {
+            applyCalibratedStrategies(
+              baccaratStrats.map((s) => ({
+                ...s,
+                performance: { winRate: 0, totalEntries: 0, wins: 0, losses: 0, roi: 0, maxDrawdown: 0 }
+              }))
+            );
+          }
+        }
+        if (manualScanRequestedRef.current) {
+          manualScanRequestedRef.current = false;
+          setAdaptiveLogs((prev) => [
+            {
+              id: `log-scan-empty-${Date.now()}`,
+              timestamp: Date.now(),
+              strategyId: 'adaptive-scan',
+              strategyName: 'Varredura IA (Histórico Completo)',
+              type: 'calibration' as const,
+              description: 'Registre ou importe pelo menos 6 rodadas no histórico acumulado para calibrar e detectar padrões em modo off-line.',
+              oldWinRate: 0,
+              newWinRate: 0
+            },
+            ...prev
+          ].slice(0, 50));
+        }
+        return;
+      }
+
+      runUnifiedCalibrationAsync(
+        {
+          history: sourceHist,
+          strategies: baccaratStrats,
+          managementConfig: activeMgmt,
+          bankrollAmount: bankroll?.initialBalance || 1000,
+          minWinRate: minStrategyWinRate,
+          minSamples: minStrategySamples,
+          adaptiveSensitivity,
+          isAdaptiveIAEnabled,
+          autoEvolutionEnabled,
+          deletedSystemStrategyIds: st.deletedSystemStrategyIds || []
+        },
         controller.signal
       )
-        .then((comp) => {
+        .then((res) => {
           if (controller.signal.aborted) return;
-          const map = new Map<string, StrategyBaseSummary>();
-          for (const s of comp.strategySummaries) {
-            map.set(s.id, s);
+
+          const nextSummaryMap = new Map<string, StrategyBaseSummary>();
+          for (const sum of res.strategySummaries) {
+            nextSummaryMap.set(sum.id, sum);
           }
+          const nextSuggestionMap = new Map<string, CustomStrategySuggestion>();
+          for (const sug of res.customSuggestions) {
+            nextSuggestionMap.set(sug.strategyId, sug);
+          }
+
           React.startTransition(() => {
-            setStrategySummaryById(map);
+            setStrategySummaryById(nextSummaryMap);
+            setCustomSuggestionsById(nextSuggestionMap);
           });
+
+          if (res.strategiesChanged) {
+            applyCalibratedStrategies(res.updatedStrategies);
+          }
+
+          const wasManualScan = manualScanRequestedRef.current;
+          manualScanRequestedRef.current = false;
+
+          if (res.adaptiveLogs.length > 0 || wasManualScan) {
+            setAdaptiveLogs((prev) => {
+              const recentHead = prev.slice(0, 25);
+              const freshLogs = res.adaptiveLogs.filter(
+                (lg) =>
+                  !recentHead.some(
+                    (p) =>
+                      p.type === lg.type &&
+                      p.strategyId === lg.strategyId &&
+                      p.description === lg.description
+                  )
+              );
+
+              const logsToPrepend = [...freshLogs];
+              if (wasManualScan && freshLogs.length === 0) {
+                const adaptiveCount = res.updatedStrategies.filter((s) => s.id.startsWith('adaptive-')).length;
+                logsToPrepend.push({
+                  id: `log-scan-sync-${Date.now()}`,
+                  timestamp: Date.now(),
+                  strategyId: 'adaptive-scan',
+                  strategyName: 'IA Adaptativa (Histórico Completo)',
+                  type: 'calibration' as const,
+                  description: `Calibração completa off-line em ${res.historyCount} rodadas acumuladas · ${adaptiveCount} padrões IA ativos e ${res.customSuggestions.length} sugestões personalizadas.`,
+                  oldWinRate: 0,
+                  newWinRate: 0
+                });
+              }
+
+              if (logsToPrepend.length === 0) return prev;
+              return [...logsToPrepend, ...prev].slice(0, 50);
+            });
+
+            const importantLog = res.adaptiveLogs.find((l) => l.type === 'evolution' || l.type === 'pruning' || l.type === 'creation');
+            if (importantLog) {
+              setBacktestAlerts((prev) => [
+                {
+                  id: importantLog.id,
+                  strategyName: importantLog.strategyName,
+                  winRate: Math.round(importantLog.newWinRate),
+                  gameType: GameType.BACCARAT,
+                  timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+                  type: importantLog.type === 'pruning' ? 'signal' : 'success',
+                  message: importantLog.description
+                },
+                ...prev.slice(0, 14)
+              ]);
+            }
+          }
         })
         .catch(() => {
-          // Ignore aborted runs
+          // Ignore aborted background calibration runs
         });
     }, 80);
 
@@ -987,15 +1151,124 @@ export default function App() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [activeTab, backtestHistoryBaccarat, historyBaccarat, strategiesBaccarat, bankroll.initialBalance]);
+  }, [
+    structuralStrategiesSig,
+    historyCalibrationSig,
+    calibrationTrigger,
+    bankroll?.initialBalance,
+    minStrategyWinRate,
+    minStrategySamples,
+    adaptiveSensitivity,
+    isAdaptiveIAEnabled,
+    autoEvolutionEnabled,
+    applyCalibratedStrategies
+  ]);
 
-  // Synchronous memoized performance mapper (eliminates redundant second render cycle on every click)
+  const autoBestModeEnabled = settings?.autoBestManagementMode === true;
+  const [modes18ParamsVersion, setModes18ParamsVersion] = React.useState(0);
+
+  React.useEffect(() => {
+    const onParamsChanged = () => setModes18ParamsVersion((v) => v + 1);
+    window.addEventListener(MODES18_PARAMS_CHANGED_EVENT, onParamsChanged);
+    return () => window.removeEventListener(MODES18_PARAMS_CHANGED_EVENT, onParamsChanged);
+  }, []);
+
+  React.useEffect(() => {
+    if (!autoBestModeEnabled || activeTab === 'backtest') {
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      const st = useAppStore.getState();
+      const isSim = st.isSimulationMode;
+      const sessionHist = isSim ? (st.simulationHistoryBaccarat || []) : (st.historyBaccarat || []);
+      const accumulatedBt = st.backtestHistoryBaccarat || [];
+      const sourceHist =
+        !isSim &&
+        accumulatedBt.length > 0 &&
+        (accumulatedBt.length > sessionHist.length || (accumulatedBt[0]?.timestamp || 0) >= (sessionHist[0]?.timestamp || 0))
+          ? accumulatedBt
+          : sessionHist.length >= 6
+            ? sessionHist
+            : accumulatedBt;
+
+      if (!sourceHist || sourceHist.length < 6) {
+        setRankedBestManagement(null);
+        return;
+      }
+
+      const baccaratStrats = ((st.strategiesBaccarat && st.strategiesBaccarat.length > 0
+        ? st.strategiesBaccarat
+        : st.strategies) || []).filter((s) => s.gameType === GameType.BACCARAT);
+
+      const activeBankroll = (isSim ? st.simulationBankrollBaccarat : st.bankrollBaccarat) || st.bankroll;
+      const activeMgmt = activeBankroll?.management;
+      const params = getModes18SyncParams(
+        activeBankroll?.initialBalance || 1000,
+        activeMgmt?.minChip || activeMgmt?.initialBet || 1
+      );
+
+      runManagementModesComparisonAsync(
+        sourceHist,
+        GameType.BACCARAT,
+        params.bankrollAmount,
+        {
+          strategies: baccaratStrats,
+          sourceMode: params.sourceMode,
+          tableMinChip: params.tableMinChip,
+          adaptToBankroll: params.adaptToBankroll,
+          includePausedStrategies: true,
+          includeZeroEntrySummaries: true
+        },
+        controller.signal
+      )
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setRankedBestManagement(
+            res.bestOverallMode
+              ? {
+                  mode: res.bestOverallMode.mode,
+                  label: res.bestOverallMode.label,
+                  score: res.bestOverallMode.score,
+                  positiveRate: res.bestOverallMode.positiveRate,
+                  stopLossRate: res.bestOverallMode.stopLossRate,
+                  winRate10: res.bestOverallMode.winRate10,
+                  sourceLabel: res.sourceLabel,
+                  historyCount: res.historyCount
+                }
+              : null
+          );
+        })
+        .catch(() => {
+          // Ignore aborted comparison runs
+        });
+    }, 140);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    autoBestModeEnabled,
+    activeTab,
+    structuralStrategiesSig,
+    historyCalibrationSig,
+    calibrationTrigger,
+    modes18ParamsVersion,
+    bankroll?.initialBalance,
+    bankroll?.management?.minChip,
+    bankroll?.management?.initialBet,
+    setRankedBestManagement
+  ]);
+
+  // Synchronous memoized performance mapper (keeps UI synced with Web Worker full-history calibration)
   const evaluatedStrategies = React.useMemo(() => {
     const result = (strategies || []).map(strat => {
       const perf = strat.performance || { winRate: 0, totalEntries: 0, wins: 0, losses: 0, roi: 0, maxDrawdown: 0 };
       const compSummary = strategySummaryById.get(strat.id);
       const storeEntries = perf.totalEntries || (perf.wins + perf.losses) || 0;
-      const useComp = Boolean(compSummary && compSummary.totalEntries > storeEntries);
+      const useComp = Boolean(compSummary);
 
       const winRate = useComp ? compSummary!.winRate : (perf.winRate || 0);
       const totalEntries = useComp ? compSummary!.totalEntries : storeEntries;
@@ -1011,7 +1284,9 @@ export default function App() {
         wins,
         losses,
         maxDrawdown: perf.maxDrawdown || 0,
-        bestManagementLabel: compSummary?.bestManagementLabel || null,
+        bestManagementMode: compSummary?.bestManagementMode || perf.bestManagementMode || null,
+        bestManagementLabel: compSummary?.bestManagementLabel || perf.bestManagementLabel || null,
+        topManagementModes: compSummary?.topManagementModes || perf.topManagementModes || [],
         isTested: (wins + losses) > 0
       };
     });
@@ -1038,6 +1313,7 @@ export default function App() {
       addStrategy(updatedStrategy);
     }
     setEditingStrategyId(null);
+    setCalibrationTrigger((c) => c + 1);
   };
 
   const filteredHistory = React.useMemo(() => {
@@ -1170,7 +1446,7 @@ export default function App() {
       const ev = evaluatedById.get(s.id);
       if (!ev) return s;
       const storedEntries = s.performance?.totalEntries || 0;
-      if (ev.totalEntries > storedEntries || ev.winRate !== (s.performance?.winRate || 0)) {
+      if (ev.totalEntries !== storedEntries || ev.winRate !== (s.performance?.winRate || 0)) {
         return {
           ...s,
           performance: {
@@ -1188,16 +1464,18 @@ export default function App() {
 
     const signals: any[] = [];
 
-    // Inject the most assertive Trend Analysis (Frios / Quentes) as an active signal
-    if (strategyById.get('system-baccarat-trends')?.isActive) {
+    // Inject the most assertive Trend Analysis (Frios / Quentes) with evolved polarity parity
+    const trendStrat = strategyById.get('system-baccarat-trends');
+    if (trendStrat?.isActive) {
       const mostAssertiveTrend = trendAnalysisEngine.getBaccaratTrends(recentHistory).mostAssertive;
+      const isInverted = trendStrat.rules?.invertTarget === true;
 
       if (mostAssertiveTrend && mostAssertiveTrend.confidence >= minStrategyWinRate) {
         signals.push({
           type: mostAssertiveTrend.confidence > 85 ? 'strong' : 'moderate',
-          patternName: `🔥 Tendência Quente: ${mostAssertiveTrend.category} - ${mostAssertiveTrend.name}`,
+          patternName: `🔥 Tendência Quente: ${mostAssertiveTrend.category} - ${mostAssertiveTrend.name}${isInverted ? ' · Invertido IA' : ''}`,
           confidence: mostAssertiveTrend.confidence,
-          entry: mostAssertiveTrend.entry,
+          entry: isInverted ? invertBaccaratEntryLabel(mostAssertiveTrend.entry) : mostAssertiveTrend.entry,
           source: 'strategy',
           winRate: Math.round(mostAssertiveTrend.confidence),
           strategyId: 'system-baccarat-trends'
@@ -1205,30 +1483,34 @@ export default function App() {
       }
     }
 
-    if (strategyById.get('system-baccarat-probability')?.isActive) {
+    const probStrat = strategyById.get('system-baccarat-probability');
+    if (probStrat?.isActive) {
       const bestProbability = findMostProbableEntry(recentHistory, currentGameType);
+      const isInverted = probStrat.rules?.invertTarget === true;
       
       // Only signals with >= minStrategyWinRate% assertivity (confidence)
       if (bestProbability && bestProbability.confidence >= minStrategyWinRate) {
         signals.push({
           type: bestProbability.confidence > 85 ? 'strong' : 'moderate',
-          patternName: bestProbability.patternName,
+          patternName: `${bestProbability.patternName}${isInverted ? ' · Invertido IA' : ''}`,
           confidence: bestProbability.confidence,
-          entry: bestProbability.entry,
+          entry: isInverted ? invertBaccaratEntryLabel(bestProbability.entry) : bestProbability.entry,
           source: 'engine',
           strategyId: 'system-baccarat-probability'
         });
       }
     }
 
-    if (strategyById.get('system-baccarat-historical-base')?.isActive) {
+    const histStrat = strategyById.get('system-baccarat-historical-base');
+    if (histStrat?.isActive) {
       const instantHistoricalRec = learningService.getRecommendedEntrySync(currentGameType, recentHistory, minStrategyWinRate);
+      const isInverted = histStrat.rules?.invertTarget === true;
       if (instantHistoricalRec && instantHistoricalRec.confidence >= minStrategyWinRate) {
         signals.push({
           type: (instantHistoricalRec.confidence || instantHistoricalRec.winRate) >= 80 ? 'strong' : 'moderate',
-          patternName: instantHistoricalRec.patternName || `Base Histórica (${instantHistoricalRec.count} ocorrências)`,
+          patternName: `${instantHistoricalRec.patternName || `Base Histórica (${instantHistoricalRec.count} ocorrências)`}${isInverted ? ' · Invertido IA' : ''}`,
           confidence: instantHistoricalRec.confidence || instantHistoricalRec.winRate,
-          entry: instantHistoricalRec.entry,
+          entry: isInverted ? invertBaccaratEntryLabel(instantHistoricalRec.entry) : instantHistoricalRec.entry,
           source: 'database',
           entryNumbers: instantHistoricalRec.entryNumbers,
           unitsRequired: instantHistoricalRec.unitsRequired || 1,
@@ -1252,14 +1534,34 @@ export default function App() {
       }
     }
 
-    if (strategyById.get('system-baccarat-delay')?.isActive) {
-      const last = filteredHistory[0];
-      if (last && last.score && last.score >= minStrategyWinRate && signals.length === 0) {
+    const delayStrat = strategyById.get('system-baccarat-delay');
+    if (delayStrat?.isActive) {
+      const thresh = normalizeDelayThreshold(delayStrat.rules?.delayThreshold);
+      let pDelay = 0;
+      let bDelay = 0;
+      for (let idx = 0; idx < filteredHistory.length; idx++) {
+        const ch = String(filteredHistory[idx]?.result || '').toUpperCase().trim();
+        if (ch === 'P' || ch === 'PLAYER' || ch === 'JOGADOR') break;
+        pDelay++;
+      }
+      for (let idx = 0; idx < filteredHistory.length; idx++) {
+        const ch = String(filteredHistory[idx]?.result || '').toUpperCase().trim();
+        if (ch === 'B' || ch === 'BANKER' || ch === 'BANCA' || ch === 'BANQUEIRO') break;
+        bDelay++;
+      }
+      const maxDelay = Math.max(pDelay, bDelay);
+      if (maxDelay >= thresh) {
+        const rawEntry = pDelay >= bDelay ? 'PLAYER' : 'BANKER';
+        const isInverted = delayStrat.rules?.invertTarget === true;
+        const resolvedEntry = isInverted ? invertBaccaratEntryLabel(rawEntry) : rawEntry;
+        const dynConf = Math.min(95, Math.max(minStrategyWinRate, 70 + (maxDelay - thresh) * 4));
         signals.push({
-          type: last.score > 85 ? 'strong' : 'moderate',
-          patternName: 'Análise de Frequência e Assertividade',
-          confidence: last.score,
-          entry: 'PLAYER',
+          type: dynConf > 85 ? 'strong' : 'moderate',
+          patternName: isInverted
+            ? `Contra-Atraso IA (${maxDelay}R ≥ ${thresh}R · Invertido)`
+            : `Atraso Extremo (${maxDelay}R ≥ ${thresh}R)`,
+          confidence: dynConf,
+          entry: resolvedEntry,
           source: 'engine',
           strategyId: 'system-baccarat-delay'
         });
@@ -1402,6 +1704,48 @@ export default function App() {
     return getDynamicBetAndState(filteredHistory, bankroll.management, positions, overrideChip, targetPayoutRatio);
   }, [filteredHistory, bankroll.management, activeSignals, currentGameType, effectiveBaccaratTarget, baseProgressionState]);
 
+  const isCycleZeroedForAutoMode = React.useMemo(() => {
+    const positions = getPositionCountForSignal(activeSignals[0], currentGameType);
+    return isCycleZeroedForModeSwitch(nextBetState, bankroll.management, positions);
+  }, [nextBetState, bankroll.management, activeSignals, currentGameType]);
+
+  const autoModeTransition = React.useMemo(() => {
+    return resolveAutoBestManagementModeTransition({
+      enabled: autoBestModeEnabled,
+      bestRankedMode: rankedBestManagement?.mode,
+      currentMode: bankroll.management.mode,
+      isCycleZeroed: isCycleZeroedForAutoMode
+    });
+  }, [autoBestModeEnabled, rankedBestManagement?.mode, bankroll.management.mode, isCycleZeroedForAutoMode]);
+
+  React.useEffect(() => {
+    if (!autoModeTransition.shouldApply || !autoModeTransition.nextMode) return;
+    const st = useAppStore.getState();
+    if (st.settings?.autoBestManagementMode !== true) return;
+    const liveHist = st.isSimulationMode ? (st.simulationHistoryBaccarat || []) : (st.historyBaccarat || []);
+    const liveBankroll = (st.isSimulationMode ? st.simulationBankrollBaccarat : st.bankrollBaccarat) || st.bankroll;
+    if (!liveBankroll?.management) return;
+
+    const freshPositions = getPositionCountForSignal(activeSignals[0], currentGameType);
+    const freshOverride = getOverrideChipForSignal(activeSignals[0], liveBankroll.management);
+    const freshEntry = effectiveBaccaratTarget || activeSignals[0]?.entry;
+    const freshPayout = freshEntry ? calculatePayoutRatioForEntry(freshEntry, activeSignals[0]) : undefined;
+    const freshProgState = getDynamicBetAndState(liveHist, liveBankroll.management, freshPositions, freshOverride, freshPayout);
+    const freshZeroed = isCycleZeroedForModeSwitch(freshProgState, liveBankroll.management, freshPositions);
+    if (!freshZeroed) return;
+    if (liveBankroll.management.mode === autoModeTransition.nextMode) return;
+
+    const topRound = liveHist[0];
+    updateBankroll({
+      management: {
+        ...liveBankroll.management,
+        mode: autoModeTransition.nextMode,
+        cycleResetAfterRoundId: topRound ? topRound.id : undefined,
+        cycleResetTimestamp: topRound ? topRound.timestamp : undefined
+      }
+    }, currentGameType);
+  }, [autoModeTransition, activeSignals, effectiveBaccaratTarget, currentGameType, updateBankroll]);
+
   const derivedStats = React.useMemo(() => {
     const initialBalance = bankroll.initialBalance || 1000;
     const len = filteredHistory.length;
@@ -1419,6 +1763,16 @@ export default function App() {
         ? [...mgmt.oscarCycleResetTimestamps].filter(Number.isFinite).sort((a, b) => a - b)
         : [];
     let resetIdx = 0;
+
+    let progAnchorIdx = -1;
+    if (mgmt?.cycleResetAfterRoundId) {
+      progAnchorIdx = filteredHistory.findIndex(h => h.id === mgmt.cycleResetAfterRoundId);
+    }
+    const hasCycleResetTs =
+      progAnchorIdx === -1 &&
+      Number.isFinite(Number(mgmt?.cycleResetTimestamp)) &&
+      Number(mgmt?.cycleResetTimestamp) > 0;
+    const cycleResetTs = hasCycleResetTs ? Number(mgmt?.cycleResetTimestamp) : 0;
 
     // Iterate backwards (chronological order: oldest first) without allocating a reversed array copy
     for (let i = len - 1; i >= 0; i--) {
@@ -1438,7 +1792,11 @@ export default function App() {
       const dd = maxBalance > 0 ? ((maxBalance - currentBalance) / maxBalance) * 100 : 0;
       if (dd > maxDD) maxDD = dd;
 
-      if (mgmt && progState) {
+      const beforeCycleAnchor =
+        (progAnchorIdx !== -1 && i >= progAnchorIdx) ||
+        (hasCycleResetTs && roundTs <= cycleResetTs);
+
+      if (mgmt && progState && !beforeCycleAnchor) {
         const win = h.isWin;
         if (win === undefined) continue;
         const resStr = String(h.result).toUpperCase().trim();
@@ -2377,24 +2735,17 @@ export default function App() {
         : undefined
     );
 
-    // 2. Coalesced, non-blocking, chunked background calibration & learning
-    // Cancel any pending debounce or in-flight chunked backtest so rapid clicks stay instantaneous
-    calibrationRunTokenRef.current += 1;
-    const runToken = calibrationRunTokenRef.current;
+    // 2. Non-blocking offline pattern learning + peak recovery notification
+    // (Full-history calibration & evolution is handled automatically by the unified Web Worker effect)
     if (liveCalibrationTimeoutRef.current) {
       clearTimeout(liveCalibrationTimeoutRef.current);
       liveCalibrationTimeoutRef.current = null;
     }
-    if (calibrationChunkTimeoutRef.current) {
-      clearTimeout(calibrationChunkTimeoutRef.current);
-      calibrationChunkTimeoutRef.current = null;
-    }
 
     liveCalibrationTimeoutRef.current = setTimeout(() => {
       liveCalibrationTimeoutRef.current = null;
-      if (calibrationRunTokenRef.current !== runToken) return;
 
-      // Record pattern to database for future sessions
+      // Record pattern to local database for future offline sessions
       if (freshHistory.length >= 2) {
         const sequence = freshHistory.slice(0, 8).map(h => String(h.result)).reverse();
         learningService.recordPattern(currentGameType, sequence, String(val), !!isWin);
@@ -2434,147 +2785,7 @@ export default function App() {
         };
         setBacktestAlerts([recoveryAlert]);
       }
-
-      const latestStoreState = useAppStore.getState();
-      const latestSessionHist = latestStoreState.isSimulationMode
-        ? (latestStoreState.simulationHistoryBaccarat || [])
-        : (latestStoreState.historyBaccarat || []);
-      const accumulatedCalibrationHistory = !latestStoreState.isSimulationMode && (latestStoreState.backtestHistoryBaccarat?.length || 0) > latestSessionHist.length
-        ? latestStoreState.backtestHistoryBaccarat
-        : latestSessionHist;
-
-      // For maximum UI fluency and zero-lag performance, real-time calibrations are evaluated on the recent 300-spin window
-      const liveCalibrationHistory = accumulatedCalibrationHistory.slice(0, 300);
-
-      const freshStrategiesForGame = (
-        currentGameType === GameType.ROULETTE
-          ? latestStoreState.strategiesRoulette
-          : latestStoreState.strategiesBaccarat
-      ) || latestStoreState.strategies || strategies;
-
-      const liveSensitivity = latestStoreState.settings?.adaptiveSensitivity ?? adaptiveSensitivity;
-      const liveMinSamples = latestStoreState.settings?.strategyMinSamples ?? minStrategySamples;
-      const adaptiveResult = isAdaptiveIAEnabled
-        ? dynamicStrategyEngine.analyzeAndGenerateStrategies(
-            liveCalibrationHistory,
-            freshStrategiesForGame,
-            currentGameType,
-            freshBankroll.management,
-            minStrategyWinRate,
-            liveSensitivity,
-            liveMinSamples
-          )
-        : { newStrategies: [], logs: [] };
-
-      const adaptiveUpdatedIds = new Set(adaptiveResult.newStrategies.map(s => s.id));
-      const stratsToBacktest = freshStrategiesForGame.filter(
-        s =>
-          s.gameType === currentGameType &&
-          !s.id.startsWith('mined-baccarat-') &&
-          !adaptiveUpdatedIds.has(s.id) &&
-          !(isAdaptiveIAEnabled && s.id.startsWith('adaptive-'))
-      );
-
-      const customManagement = {
-        ...freshBankroll.management,
-        mode: selectedBacktestManagementMode,
-        initialBet: backtestInitialBet,
-        minChip: backtestInitialBet,
-        minBet: Math.min(freshBankroll.management?.minBet ?? 1, backtestInitialBet)
-      };
-
-      const strategyBulkUpdates: Array<{ id: string; update: Partial<Strategy> }> = [];
-      let chunkIdx = 0;
-
-      const finalizeCalibration = () => {
-        if (calibrationRunTokenRef.current !== runToken) return;
-
-        if (isAdaptiveIAEnabled) {
-          const deletedIds = useAppStore.getState().deletedSystemStrategyIds || [];
-          const existingSet = new Set(freshStrategiesForGame.map(s => s.id));
-          adaptiveResult.newStrategies.forEach(newStrat => {
-            if (deletedIds.includes(newStrat.id)) return;
-            if (existingSet.has(newStrat.id)) {
-              strategyBulkUpdates.push({
-                id: newStrat.id,
-                update: {
-                  name: newStrat.name,
-                  rules: newStrat.rules,
-                  performance: newStrat.performance
-                }
-              });
-            } else {
-              addStrategy(newStrat);
-            }
-          });
-
-          if (strategyBulkUpdates.length > 0) {
-            useAppStore.getState().bulkUpdateStrategies(strategyBulkUpdates);
-          }
-
-          if (adaptiveResult.logs.length > 0) {
-            setAdaptiveLogs(prev => [...adaptiveResult.logs, ...prev].slice(0, 50));
-            const latestLog = adaptiveResult.logs[adaptiveResult.logs.length - 1];
-            const iaAlert: BacktestAlert = {
-              id: latestLog.id,
-              strategyName: latestLog.strategyName,
-              winRate: Math.round(latestLog.newWinRate),
-              gameType: currentGameType,
-              timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-              type: 'success',
-              message: latestLog.description
-            };
-            setBacktestAlerts([iaAlert]);
-          }
-        } else if (strategyBulkUpdates.length > 0) {
-          useAppStore.getState().bulkUpdateStrategies(strategyBulkUpdates);
-        }
-      };
-
-      const processChunk = () => {
-        if (calibrationRunTokenRef.current !== runToken) return;
-        const sliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        while (chunkIdx < stratsToBacktest.length) {
-          const strat = stratsToBacktest[chunkIdx++];
-          const perf = runBacktest(liveCalibrationHistory, strat, customManagement, freshBankroll.stopWin, freshBankroll.stopLoss);
-          const nextTotalEntries = perf.wins + perf.losses;
-          const prevTotalEntries = strat.performance?.totalEntries || 0;
-          if (nextTotalEntries === 0 && prevTotalEntries > 0 && liveCalibrationHistory.length < 10) {
-            continue;
-          }
-          strategyBulkUpdates.push({
-            id: strat.id,
-            update: {
-              performance: {
-                ...strat.performance,
-                winRate: Math.round(perf.winRate),
-                wins: perf.wins,
-                losses: perf.losses,
-                roi: perf.roi,
-                maxDrawdown: perf.maxDrawdown,
-                totalEntries: nextTotalEntries
-              }
-            }
-          });
-          const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - sliceStart;
-          if (elapsed >= 5) break;
-        }
-
-        if (chunkIdx < stratsToBacktest.length) {
-          calibrationChunkTimeoutRef.current = setTimeout(processChunk, 16);
-        } else {
-          calibrationChunkTimeoutRef.current = null;
-          finalizeCalibration();
-        }
-      };
-
-      // Yield a macrotask after adaptive analysis so UI stays <16ms responsive
-      if (stratsToBacktest.length > 0) {
-        calibrationChunkTimeoutRef.current = setTimeout(processChunk, 16);
-      } else {
-        finalizeCalibration();
-      }
-    }, 450);
+    }, 180);
 
     // Check if maxDailyRounds is reached after adding the result
     const latestStoreState = useAppStore.getState();
@@ -2762,13 +2973,23 @@ export default function App() {
                 bankroll={bankroll}
                 updateBankroll={(update) => updateBankroll(update, GameType.BACCARAT)}
                 management={bankroll.management}
-                updateManagement={(update) => updateBankroll({
-                  management: {
-                    ...bankroll.management,
-                    ...update
+                updateManagement={(update) => {
+                  if (update.mode !== undefined && autoBestModeEnabled) {
+                    updateSettings({ autoBestManagementMode: false });
                   }
-                }, GameType.BACCARAT)}
+                  updateBankroll({
+                    management: {
+                      ...bankroll.management,
+                      ...update
+                    }
+                  }, GameType.BACCARAT);
+                }}
                 gameType={GameType.BACCARAT}
+                autoBestModeEnabled={autoBestModeEnabled}
+                onToggleAutoBestMode={(enabled) => updateSettings({ autoBestManagementMode: enabled })}
+                rankedBestManagement={rankedBestManagement}
+                autoSyncStatus={autoModeTransition.status}
+                isCycleZeroed={isCycleZeroedForAutoMode}
               />
 
               {/* Full-width Ultra-fast Input Component */}
@@ -3087,16 +3308,37 @@ export default function App() {
               rules.push({ icon: ShieldCheck, label: 'Segurança B', value: 'Pelo menos 1 repetição de terminal', status: 'info' });
             } else if (strat.id.includes('trends')) {
               rules.push({ icon: Zap, label: 'Tendência', value: 'Desvio Padrão > 2σ (Zonas Quentes/Frias)', status: 'active' });
-              rules.push({ icon: Target, label: 'Entrada', value: 'Repetição de Padrão Dominante', status: 'active' });
+              rules.push({
+                icon: Target,
+                label: 'Modo IA',
+                value: strat.rules?.adaptiveModeLabel || (strat.rules?.invertTarget ? 'Contra-Tendência (Invertido)' : 'Seguir Tendência (Padrão)'),
+                status: 'active'
+              });
             } else if (strat.id.includes('probability')) {
               rules.push({ icon: Zap, label: 'Probabilidade', value: 'Regressão de Média Estatística', status: 'active' });
-              rules.push({ icon: Target, label: 'Entrada', value: 'Dúzias / Colunas em Atraso', status: 'active' });
+              rules.push({
+                icon: Target,
+                label: 'Modo IA',
+                value: strat.rules?.adaptiveModeLabel || (strat.rules?.invertTarget ? 'Pressão Dominante (Invertido)' : 'Reversão Probabilística (Padrão)'),
+                status: 'active'
+              });
             } else if (strat.id.includes('historical-base')) {
-              rules.push({ icon: Zap, label: 'Base Histórica', value: 'Matriz de Similaridade > 80%', status: 'active' });
-              rules.push({ icon: Target, label: 'Entrada', value: 'Sequência Repetitiva Identificada', status: 'active' });
+              rules.push({ icon: Zap, label: 'Base Histórica', value: 'Matriz de Similaridade > 70%', status: 'active' });
+              rules.push({
+                icon: Target,
+                label: 'Modo IA',
+                value: strat.rules?.adaptiveModeLabel || (strat.rules?.invertTarget ? 'Base Histórica (Contra-Padrão)' : 'Base Histórica (Padrão)'),
+                status: 'active'
+              });
             } else if (strat.id.includes('delay')) {
-              rules.push({ icon: Zap, label: 'Atraso Relativo', value: 'Confluência de Ausência Extrema', status: 'active' });
-              rules.push({ icon: Target, label: 'Entrada', value: 'Reversão de Zonas Ausentes', status: 'active' });
+              const thresh = normalizeDelayThreshold(strat.rules?.delayThreshold);
+              rules.push({ icon: Clock, label: 'Atraso Relativo', value: `Ausência ≥ ${thresh} rodadas`, status: 'active' });
+              rules.push({
+                icon: Target,
+                label: 'Modo IA',
+                value: strat.rules?.adaptiveModeLabel || (strat.rules?.invertTarget ? `Contra-Atraso (≥${thresh}R)` : `Atraso Padrão (≥${thresh}R)`),
+                status: 'active'
+              });
             } else if (strat.id.startsWith('adaptive-')) {
               const seq = Array.isArray(strat.rules?.sequencePattern) ? strat.rules.sequencePattern : null;
               const pred = strat.rules?.predictedEntry;
@@ -3110,11 +3352,11 @@ export default function App() {
                 rules.push({
                   icon: Sparkles,
                   label: pred === 'TIE' ? 'Alvo Tier (8:1)' : 'Alvo Adaptativo',
-                  value: pred === 'TIE' ? 'Empate / Tie (Payout 8:1)' : `${pred} (Calibração Contínua)`,
+                  value: strat.rules?.adaptiveModeLabel || (pred === 'TIE' ? 'Empate / Tie (Payout 8:1)' : `${pred} (Histórico Completo)`),
                   status: 'active'
                 });
               } else {
-                rules.push({ icon: Cpu, label: 'Motor IA', value: 'Calibração Adaptativa em Tempo Real', status: 'active' });
+                rules.push({ icon: Cpu, label: 'Motor IA', value: 'Calibração Adaptativa em Segundo Plano', status: 'active' });
                 rules.push({ icon: Sparkles, label: 'Ponderação', value: 'Ajuste Dinâmico por Assertividade', status: 'active' });
               }
             } else {
@@ -3135,6 +3377,15 @@ export default function App() {
               if (rules.length === 0) {
                 rules.push({ icon: CheckCircle2, label: 'Regra Personalizada', value: 'Configuração Ativa', status: 'active' });
               }
+            }
+
+            if (!strat.isActive && strat.rules?.autoPausedByEvolution) {
+              rules.push({
+                icon: PauseCircle,
+                label: 'Poda Automática',
+                value: 'Pausada pela IA (queda de rendimento)',
+                status: 'info'
+              });
             }
 
             return rules;
@@ -3309,72 +3560,12 @@ export default function App() {
                   minStrategySamples
                 );
 
-                const handleRunAdaptiveScanNow = (overrideSensitivity?: AdaptiveSensitivity, overrideMinSamples?: number) => {
-                  const latestState = useAppStore.getState();
-                  const effectiveSens = overrideSensitivity ?? (latestState.settings?.adaptiveSensitivity ?? adaptiveSensitivity);
-                  const effectiveMinSamples = overrideMinSamples ?? (latestState.settings?.strategyMinSamples ?? minStrategySamples);
-                  const sourceHist = (filteredHistory && filteredHistory.length >= 6)
-                    ? filteredHistory
-                    : (latestState.backtestHistoryBaccarat || latestState.historyBaccarat || []);
-                  if (!sourceHist || sourceHist.length < 6) {
-                    if (!overrideSensitivity) {
-                      setAdaptiveLogs(prev => [{
-                        id: `log-scan-empty-${Date.now()}`,
-                        timestamp: Date.now(),
-                        strategyId: 'adaptive-scan',
-                        strategyName: 'Varredura IA (2–6 Rodadas)',
-                        type: 'calibration' as const,
-                        description: 'Registre ou gere pelo menos 6 rodadas no histórico para a IA detectar padrões emergentes em Player, Banker e Tie.',
-                        oldWinRate: 0,
-                        newWinRate: 0
-                      }, ...prev].slice(0, 50));
-                    }
-                    return;
+                const handleRunAdaptiveScanNow = (overrideSensitivity?: AdaptiveSensitivity) => {
+                  manualScanRequestedRef.current = true;
+                  if (overrideSensitivity) {
+                    updateSettings({ adaptiveSensitivity: overrideSensitivity });
                   }
-
-                  const freshList = latestState.strategiesBaccarat || strategies;
-                  const deletedIds = latestState.deletedSystemStrategyIds || [];
-                  const res = dynamicStrategyEngine.analyzeAndGenerateStrategies(
-                    sourceHist.slice(0, 300),
-                    freshList,
-                    currentGameType,
-                    bankroll.management,
-                    minStrategyWinRate,
-                    effectiveSens,
-                    effectiveMinSamples
-                  );
-
-                  const updates: Array<{ id: string; update: Partial<Strategy> }> = [];
-                  res.newStrategies.forEach(ns => {
-                    if (deletedIds.includes(ns.id)) return;
-                    if (freshList.some(s => s.id === ns.id)) {
-                      updates.push({
-                        id: ns.id,
-                        update: { name: ns.name, rules: ns.rules, performance: ns.performance }
-                      });
-                    } else {
-                      addStrategy(ns);
-                    }
-                  });
-                  if (updates.length > 0) {
-                    useAppStore.getState().bulkUpdateStrategies(updates);
-                  }
-                  const addedCount = res.newStrategies.filter(ns => !deletedIds.includes(ns.id) && !freshList.some(s => s.id === ns.id)).length;
-                  const totalActiveAdaptive = adaptiveItems.length + addedCount;
-                  const profLabel = res.appliedSensitivityProfile?.summaryLabel || activeSensitivityProfile.summaryLabel;
-                  const scanLogs = res.logs.length > 0
-                    ? res.logs
-                    : [{
-                        id: `log-scan-sync-${Date.now()}`,
-                        timestamp: Date.now(),
-                        strategyId: 'adaptive-scan',
-                        strategyName: 'IA Adaptativa (2–6 Rodadas)',
-                        type: 'calibration' as const,
-                        description: `Varredura [${profLabel}] em ${sourceHist.slice(0, 300).length} rodadas · ${totalActiveAdaptive} padrões IA ativos (P/B/T) ordenados por assertividade e lucro (${addedCount} novos).`,
-                        oldWinRate: Number(adaptiveAvgWinRate),
-                        newWinRate: Number(adaptiveAvgWinRate)
-                      }];
-                  setAdaptiveLogs(prev => [...scanLogs, ...prev].slice(0, 50));
+                  setCalibrationTrigger((c) => c + 1);
                 };
 
                 const sensitivityOptions: Array<{
@@ -3406,39 +3597,61 @@ export default function App() {
                 const activeSensitivityMeta = sensitivityOptions.find(o => o.id === adaptiveSensitivity) || sensitivityOptions[0];
 
                 const handleSelectAdaptiveSensitivity = (nextSens: AdaptiveSensitivity) => {
-                  updateSettings({ adaptiveSensitivity: nextSens });
                   handleRunAdaptiveScanNow(nextSens);
                 };
 
                 return (
                   <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-br from-purple-950/25 via-[#111111] to-black/70 border border-purple-500/25 space-y-4">
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/10 pb-3">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="p-1.5 rounded-lg bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                            <Sparkles size={14} />
-                          </span>
-                          <h3 className="text-xs sm:text-sm font-black uppercase tracking-widest text-purple-200">
-                            IA Adaptativa Contínua (2 a 6 Rodadas · Player / Banker / Tie 8:1)
-                          </h3>
-                          <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border ${
-                            isAdaptiveIAEnabled
-                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                              : 'bg-zinc-800 text-zinc-400 border-white/10'
-                          }`}>
-                            {isAdaptiveIAEnabled ? 'Detecção Ativa' : 'Pausada'}
-                          </span>
+                    <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-white/10 pb-3.5">
+                      <div className="min-w-0 flex-1 flex items-start gap-3">
+                        <span className="p-2 rounded-xl bg-purple-500/15 text-purple-300 border border-purple-500/30 shrink-0 mt-0.5">
+                          <Sparkles size={15} />
+                        </span>
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-xs sm:text-sm font-black uppercase tracking-widest text-purple-200">
+                              IA Adaptativa Contínua · 100% Off-line
+                            </h3>
+                            <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border whitespace-nowrap ${
+                              isAdaptiveIAEnabled
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : 'bg-zinc-800 text-zinc-400 border-white/10'
+                            }`}>
+                              {isAdaptiveIAEnabled ? 'Detecção Ativa' : 'Pausada'}
+                            </span>
+                            {autoEvolutionEnabled && (
+                              <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border bg-cyan-500/15 text-cyan-300 border-cyan-500/30 whitespace-nowrap">
+                                Auto-Evolução &amp; Poda
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-white/60 leading-relaxed max-w-2xl">
+                            Web Worker em segundo plano recalibra sistema, personalizadas e IA no histórico acumulado completo, evolui alvos/pausas e gera sugestões off-line sem alterar suas escolhas manuais.
+                          </p>
                         </div>
-                        <p className="text-[10px] text-white/55">
-                          Varre continuamente sequências emergentes de 2 a 6 rodadas para Player (1:1), Banker (0,95:1) e Tie (Tier 8:1), criando estratégias lucrativas e ordenando pela maior assertividade.
-                        </p>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"
+                          aria-pressed={autoEvolutionEnabled}
+                          onClick={() => {
+                            updateSettings({ autoEvolutionEnabled: !autoEvolutionEnabled });
+                            setCalibrationTrigger((c) => c + 1);
+                          }}
+                          className={`px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider border transition-all cursor-pointer whitespace-nowrap ${
+                            autoEvolutionEnabled
+                              ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35 hover:bg-cyan-500/25'
+                              : 'bg-white/5 text-white/60 border-white/10 hover:text-white'
+                          }`}
+                          title="Ativa ou desativa a evolução e poda automática off-line para estratégias adaptativas e do sistema"
+                        >
+                          {autoEvolutionEnabled ? 'Auto-Evolução & Poda: ON' : 'Auto-Evolução & Poda: OFF'}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setIsAdaptiveIAEnabled(!isAdaptiveIAEnabled)}
-                          className={`px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider border transition-all cursor-pointer ${
+                          className={`px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider border transition-all cursor-pointer whitespace-nowrap ${
                             isAdaptiveIAEnabled
                               ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
                               : 'bg-white/5 text-white/60 border-white/10 hover:text-white'
@@ -3449,7 +3662,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => handleRunAdaptiveScanNow()}
-                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-[10px] uppercase tracking-wider shadow-md shadow-purple-500/20 transition-all cursor-pointer"
+                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-[10px] uppercase tracking-wider shadow-md shadow-purple-500/20 transition-all cursor-pointer whitespace-nowrap"
                         >
                           <RefreshCw size={12} />
                           Analisar Padrões Agora
@@ -3551,9 +3764,19 @@ export default function App() {
                                 <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase shrink-0 ${
                                   log.type === 'creation'
                                     ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
+                                    : log.type === 'evolution'
+                                    ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
+                                    : log.type === 'pruning'
+                                    ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
                                     : 'bg-purple-500/15 text-purple-300 border border-purple-500/25'
                                 }`}>
-                                  {log.type === 'creation' ? 'Novo Padrão' : 'Recalibração'}
+                                  {log.type === 'creation'
+                                    ? 'Novo Padrão'
+                                    : log.type === 'evolution'
+                                    ? 'Evolução IA'
+                                    : log.type === 'pruning'
+                                    ? 'Poda IA'
+                                    : 'Recalibração'}
                                 </span>
                                 <span className="text-white/80 break-words leading-relaxed">{log.description}</span>
                               </div>
@@ -4080,6 +4303,11 @@ export default function App() {
                                        ★ Elite
                                      </span>
                                    )}
+                                   {!item.strat.isActive && item.strat.rules?.autoPausedByEvolution && (
+                                     <span className="bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[8px] px-1.5 py-0.2 rounded font-bold uppercase">
+                                       Pausada por Poda IA
+                                     </span>
+                                   )}
                                  </div>
 
                                  {/* Rules Pills inline */}
@@ -4094,6 +4322,54 @@ export default function App() {
                                      );
                                    })}
                                  </div>
+                                 {(() => {
+                                   const customSug = item.strat.isActive && !item.strat.isSystem && !item.strat.id.startsWith('system-') && !isAdaptive
+                                     ? customSuggestionsById.get(item.strat.id)
+                                     : undefined;
+                                   if (!customSug) return null;
+                                   return (
+                                     <div
+                                       onClick={(e) => e.stopPropagation()}
+                                       className="mt-2 flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10px]"
+                                     >
+                                       <span className="text-amber-200 font-medium">
+                                         <strong className="uppercase tracking-wider text-amber-300">{customSug.title}:</strong> {customSug.description}
+                                       </span>
+                                       <div className="flex items-center gap-1.5 shrink-0">
+                                         {customSug.actionType === 'switch_target' && customSug.recommendedTarget && (
+                                           <button
+                                             type="button"
+                                             onClick={() => {
+                                               const nextTarget = customSug.recommendedTarget!;
+                                               const baseAmount = item.strat.rules?.bets?.[0]?.amount || 1;
+                                               updateStrategy(item.strat.id, {
+                                                 rules: {
+                                                   ...(item.strat.rules || {}),
+                                                   predictedEntry: nextTarget,
+                                                   bets: [{ type: 'even_chance', target: nextTarget.toLowerCase(), amount: baseAmount }]
+                                                 }
+                                               });
+                                               setCalibrationTrigger((c) => c + 1);
+                                             }}
+                                             className="px-2 py-1 rounded-lg bg-[#c6a34f] hover:bg-amber-400 text-black font-bold text-[9px] uppercase tracking-wider cursor-pointer"
+                                           >
+                                             Aplicar Ajuste
+                                           </button>
+                                         )}
+                                         <button
+                                           type="button"
+                                           onClick={() => {
+                                             updateStrategy(item.strat.id, { isActive: false });
+                                             setCalibrationTrigger((c) => c + 1);
+                                           }}
+                                           className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 font-bold text-[9px] uppercase tracking-wider cursor-pointer"
+                                         >
+                                           Pausar
+                                         </button>
+                                       </div>
+                                     </div>
+                                   );
+                                 })()}
                                </div>
                              </div>
 
@@ -4206,6 +4482,44 @@ export default function App() {
                                        </ul>
                                        <strong className="text-[#c6a34f] text-[10px] uppercase tracking-wider block mb-0.5">💡 Dica de Entrada:</strong>
                                        <p className="italic text-stone-400">{explanation.tips}</p>
+                                     </div>
+                                     <div className="md:col-span-2 pt-3 border-t border-white/10 space-y-2">
+                                       <strong className="text-[#c6a34f] text-[10px] uppercase tracking-wider block">
+                                         🏆 Melhor Modo de Gestão Ideal (Teste 18 Modos IA):
+                                       </strong>
+                                       {(() => {
+                                         const bestMode = item.topManagementModes?.[0];
+                                         if (bestMode) {
+                                           return (
+                                             <div className="p-2.5 rounded-xl border bg-[#c6a34f]/10 border-[#c6a34f]/40 font-mono tabular-nums flex flex-wrap items-center justify-between gap-2">
+                                               <div className="text-xs font-bold text-[#c6a34f]">
+                                                 {bestMode.label}
+                                               </div>
+                                               <div className="text-[10px] text-white/75">
+                                                 Meta: <strong className="text-emerald-400">{bestMode.winRate10.toFixed(1)}%</strong>
+                                                 <span className="mx-1.5 text-white/25">·</span>
+                                                 SL: <strong className="text-red-300">{bestMode.stopLossRate.toFixed(1)}%</strong>
+                                                 <span className="mx-1.5 text-white/25">·</span>
+                                                 Sucesso: <strong>{bestMode.positiveRate.toFixed(1)}%</strong>
+                                                 <span className="mx-1.5 text-white/25">·</span>
+                                                 Lucro Médio: <strong className={bestMode.avgProfit >= 0 ? 'text-emerald-400' : 'text-red-400'}>{bestMode.avgProfit >= 0 ? '+' : ''}R$ {bestMode.avgProfit.toFixed(2)}</strong>
+                                               </div>
+                                             </div>
+                                           );
+                                         }
+                                         if (item.bestManagementLabel) {
+                                           return (
+                                             <div className="p-2.5 rounded-xl border bg-[#c6a34f]/10 border-[#c6a34f]/40 font-mono text-xs font-bold text-[#c6a34f]">
+                                               {item.bestManagementLabel}
+                                             </div>
+                                           );
+                                         }
+                                         return (
+                                           <p className="text-[10px] text-white/45 font-mono">
+                                             Aguardando mín. 3 sinais para definir o melhor modo entre os 18 modos.
+                                           </p>
+                                         );
+                                       })()}
                                      </div>
                                    </div>
                                  );
@@ -4328,7 +4642,12 @@ export default function App() {
                                         <Flame size={10} /> Sinal Disparado
                                       </span>
                                     )}
-                                 </h4>
+                                    {!item.strat.isActive && item.strat.rules?.autoPausedByEvolution && (
+                                      <span className="bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[7px] px-1.5 py-0.5 rounded font-black tracking-wider uppercase">
+                                        Pausada por Poda IA
+                                      </span>
+                                    )}
+                                  </h4>
 
                                  {/* RULES & STATUS BADGES */}
                                  <div className="space-y-1.5 my-3 bg-black/40 p-2.5 rounded-2xl border border-white/5">
@@ -4352,6 +4671,58 @@ export default function App() {
                                      })}
                                    </div>
                                  </div>
+                                 {(() => {
+                                   const customSug = item.strat.isActive && !item.strat.isSystem && !item.strat.id.startsWith('system-') && !isAdaptive
+                                     ? customSuggestionsById.get(item.strat.id)
+                                     : undefined;
+                                   if (!customSug) return null;
+                                   return (
+                                     <div
+                                       onClick={(e) => e.stopPropagation()}
+                                       className="mb-3 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2"
+                                     >
+                                       <div className="flex items-center justify-between gap-2">
+                                         <span className="text-[10px] font-black uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                                           <Sparkles size={11} /> {customSug.title}
+                                         </span>
+                                         <span className="text-[9px] font-mono text-amber-200/75">Off-line</span>
+                                       </div>
+                                       <p className="text-[10px] text-amber-100/85 leading-relaxed">{customSug.description}</p>
+                                       <div className="flex flex-wrap items-center gap-2">
+                                         {customSug.actionType === 'switch_target' && customSug.recommendedTarget && (
+                                           <button
+                                             type="button"
+                                             onClick={() => {
+                                               const nextTarget = customSug.recommendedTarget!;
+                                               const baseAmount = item.strat.rules?.bets?.[0]?.amount || 1;
+                                               updateStrategy(item.strat.id, {
+                                                 rules: {
+                                                   ...(item.strat.rules || {}),
+                                                   predictedEntry: nextTarget,
+                                                   bets: [{ type: 'even_chance', target: nextTarget.toLowerCase(), amount: baseAmount }]
+                                                 }
+                                               });
+                                               setCalibrationTrigger((c) => c + 1);
+                                             }}
+                                             className="px-2.5 py-1 rounded-lg bg-[#c6a34f] hover:bg-amber-400 text-black font-bold text-[9px] uppercase tracking-wider transition-all cursor-pointer"
+                                           >
+                                             Aplicar Ajuste
+                                           </button>
+                                         )}
+                                         <button
+                                           type="button"
+                                           onClick={() => {
+                                             updateStrategy(item.strat.id, { isActive: false });
+                                             setCalibrationTrigger((c) => c + 1);
+                                           }}
+                                           className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white/85 font-bold text-[9px] uppercase tracking-wider transition-all cursor-pointer"
+                                         >
+                                           Pausar Estratégia
+                                         </button>
+                                       </div>
+                                     </div>
+                                   );
+                                 })()}
                                </div>
                                
                                {/* PERFORMANCE STATS FOOTER */}
@@ -4459,6 +4830,45 @@ export default function App() {
                                         {explanation.entryInstructions}
                                       </p>
                                     </div>
+
+                                    <div className="md:col-span-2 pt-3.5 border-t border-white/10 space-y-2.5">
+                                      <strong className="text-[#c6a34f] text-[10px] uppercase tracking-wider block">
+                                        🏆 Melhor Modo de Gestão Ideal (Teste 18 Modos IA):
+                                      </strong>
+                                      {(() => {
+                                        const bestMode = item.topManagementModes?.[0];
+                                        if (bestMode) {
+                                          return (
+                                            <div className="p-3 rounded-xl border bg-[#c6a34f]/10 border-[#c6a34f]/40 font-mono tabular-nums flex flex-wrap items-center justify-between gap-2">
+                                              <div className="text-xs font-bold text-[#c6a34f]">
+                                                {bestMode.label}
+                                              </div>
+                                              <div className="text-[10px] text-white/75">
+                                                Meta: <strong className="text-emerald-400">{bestMode.winRate10.toFixed(1)}%</strong>
+                                                <span className="mx-1.5 text-white/25">·</span>
+                                                SL: <strong className="text-red-300">{bestMode.stopLossRate.toFixed(1)}%</strong>
+                                                <span className="mx-1.5 text-white/25">·</span>
+                                                Sucesso: <strong>{bestMode.positiveRate.toFixed(1)}%</strong>
+                                                <span className="mx-1.5 text-white/25">·</span>
+                                                Méd: <strong className={bestMode.avgProfit >= 0 ? 'text-emerald-400' : 'text-red-400'}>{bestMode.avgProfit >= 0 ? '+' : ''}R$ {bestMode.avgProfit.toFixed(2)}</strong>
+                                              </div>
+                                            </div>
+                                          );
+                                        }
+                                        if (item.bestManagementLabel) {
+                                          return (
+                                            <div className="p-3 rounded-xl border bg-[#c6a34f]/10 border-[#c6a34f]/40 font-mono text-xs font-bold text-[#c6a34f]">
+                                              {item.bestManagementLabel}
+                                            </div>
+                                          );
+                                        }
+                                        return (
+                                          <p className="text-[10px] text-white/45 font-mono">
+                                            Aguardando mín. 3 sinais para definir o melhor modo entre os 18 modos.
+                                          </p>
+                                        );
+                                      })()}
+                                    </div>
                                   </div>
                                 </div>
                               );
@@ -4494,7 +4904,7 @@ export default function App() {
               deleteStrategy(id);
               setEditingStrategyId(null);
             }}
-            baccaratHistory={historyBaccarat || []}
+            baccaratHistory={(backtestHistoryBaccarat && backtestHistoryBaccarat.length > (historyBaccarat?.length || 0)) ? backtestHistoryBaccarat : (historyBaccarat || [])}
             rouletteHistory={historyRoulette || []}
           />
         )}
@@ -4767,12 +5177,22 @@ export default function App() {
                       history={filteredHistory}
                       onBankrollChange={(update) => updateBankroll(update, currentGameType)}
                       positionCount={getPositionCountForSignal(activeSignals[0], currentGameType)}
-                      onChange={(update) => updateBankroll({ 
-                        management: { 
-                          ...bankroll.management,
-                          ...update 
-                        } 
-                      }, currentGameType)}
+                      onChange={(update) => {
+                        if (update.mode !== undefined && autoBestModeEnabled) {
+                          updateSettings({ autoBestManagementMode: false });
+                        }
+                        updateBankroll({ 
+                          management: { 
+                            ...bankroll.management,
+                            ...update 
+                          } 
+                        }, currentGameType);
+                      }}
+                      autoBestModeEnabled={autoBestModeEnabled}
+                      onToggleAutoBestMode={(enabled) => updateSettings({ autoBestManagementMode: enabled })}
+                      rankedBestManagement={rankedBestManagement}
+                      autoSyncStatus={autoModeTransition.status}
+                      isCycleZeroed={isCycleZeroedForAutoMode}
                     />
                  </div>
 

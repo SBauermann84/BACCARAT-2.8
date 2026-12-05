@@ -231,18 +231,15 @@ export const calculateCumulativeGaleLoss = (
   const star22Seq = CACHED_STAR22_SEQ;
   const star20Seq = CACHED_STAR20_SEQ;
 
-  // Positive progressions & Fixed Bet risk 1 unit per losing round
+  // Positive progressions risk 1 unit per losing round
   if (
-    config.mode === ManagementMode.FIXED ||
     config.mode === ManagementMode.SOROS ||
     config.mode === ManagementMode.REVERSE_MARTINGALE ||
     config.mode === ManagementMode.SYSTEM_1326
   ) {
     const unitChip = isBaccarat ? optimalBaccaratChip : baseChip;
     const stepBase = safeRoundMoney(unitChip * N);
-    const roundsRisked = config.mode === ManagementMode.FIXED
-      ? levelsCount + 1
-      : Math.max(1, levelsCount || 1);
+    const roundsRisked = Math.max(1, levelsCount || 1);
     const protUnits = getProtectionUnitsForConfig(config, isBaccarat);
     let totalFlat = 0;
     for (let i = 0; i < roundsRisked; i++) {
@@ -404,16 +401,6 @@ export const getManagementLevelSummary = (
     const protectionBet = protUnits > 0 ? safeRoundMoney(levelChipValue * protUnits) : 0;
     return safeRoundMoney(mainBet + protectionBet);
   };
-
-  if (config.mode === ManagementMode.FIXED) {
-    return {
-      levelsCount,
-      levelLabel: 'Fixa',
-      stopLossLabel: levelsCount > 0 ? `Stop Loss (Soma G0–G${levelsCount})` : 'Stop Loss (G0)',
-      levelBet: clampStepBet(1),
-      cumulativeStopLoss
-    };
-  }
 
   if (
     config.mode === ManagementMode.SOROS ||
@@ -788,14 +775,7 @@ export const updateProgressionState = (
   const lostAmount = win === false ? (effectiveProfit < 0 ? Math.abs(effectiveProfit) : currentBet) : 0;
   const wonAmount = win === true ? (effectiveProfit > 0 ? effectiveProfit : currentBet * (targetPayoutRatio ?? 1)) : 0;
 
-  if (config.mode === ManagementMode.FIXED) {
-    currentBet = initialBet;
-    currentLevel = 0;
-    consecutiveWins = 0;
-    cycleLoss = 0;
-    cycleProfit = 0;
-  }
-  else if (config.mode === ManagementMode.MARTINGALE) {
+  if (config.mode === ManagementMode.MARTINGALE) {
     // Original Martingale: Start at 1U base bet, double (2x) after every loss up to configured max levels,
     // and reset immediately to 1U base bet upon any win (recovering all accumulated losses + 1U net profit).
     if (win === true) {
@@ -1389,10 +1369,26 @@ export const getDynamicBetAndState = (
       : [];
   let resetIdx = 0;
 
+  let startIndex = history.length - 1;
+  if (config.cycleResetAfterRoundId) {
+    const anchorIdx = history.findIndex(h => h.id === config.cycleResetAfterRoundId);
+    if (anchorIdx !== -1) {
+      startIndex = anchorIdx - 1;
+    }
+  }
+  const hasCycleResetTs =
+    startIndex === history.length - 1 &&
+    Number.isFinite(Number(config.cycleResetTimestamp)) &&
+    Number(config.cycleResetTimestamp) > 0;
+  const cycleResetTs = hasCycleResetTs ? Number(config.cycleResetTimestamp) : 0;
+
   // Chronological order (oldest first) without allocating a reversed copy
-  for (let i = history.length - 1; i >= 0; i--) {
+  for (let i = startIndex; i >= 0; i--) {
     const h = history[i];
     const roundTs = Number(h.timestamp || 0);
+    if (hasCycleResetTs && roundTs <= cycleResetTs) {
+      continue;
+    }
     while (resetIdx < oscarResets.length && roundTs >= oscarResets[resetIdx]) {
       state = {
         ...getInitialProgressionState(config, positionCount),
@@ -1552,7 +1548,6 @@ export const calculateStopLossForLossSequence = (
       case ManagementMode.FIBONACCI:
         units = fibSequence[i - 1] || fibSequence[fibSequence.length - 1];
         break;
-      case ManagementMode.FIXED:
       case ManagementMode.OSCARS_GRIND:
       case ManagementMode.SOROS:
       case ManagementMode.REVERSE_MARTINGALE:

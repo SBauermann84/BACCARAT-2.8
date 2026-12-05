@@ -112,7 +112,7 @@ export function analyzeSessionOffline(
     recommendations.push("ALTA VOLATILIDADE DETECTADA: O mercado está alternando resultados muito rapidamente. Evite novas entradas agressivas agora para conter a exposição desnecessária.");
     recommendations.push("Ajuste suas estratégias de cobertura ou reduza a aposta inicial para o mínimo possível para absorver oscilações.");
   } else if (volatilityLabel === 'Baixa' && totalRounds >= 8) {
-    recommendations.push("Volatilidade Baixa/Estável: Tendências consistentes detectadas. É um ótimo momento para seguir estratégias de ciclos ou de mão fixa moderada.");
+    recommendations.push("Volatilidade Baixa/Estável: Tendências consistentes detectadas. É um ótimo momento para seguir estratégias de ciclos ou de progressão moderada.");
   }
 
   // 2. Streaks Tips

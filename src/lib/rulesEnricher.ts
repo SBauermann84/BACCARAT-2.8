@@ -100,12 +100,25 @@ export const getEnrichedRules = (sName: string, sRules: any, itemGameType: GameT
     }
     return sRules || { bets: [] };
   } else {
+    const baseSystemFields = sRules && (
+      sRules.invertTarget !== undefined ||
+      sRules.delayThreshold !== undefined ||
+      sRules.adaptiveModeLabel !== undefined ||
+      sRules.autoPausedByEvolution !== undefined
+    )
+      ? {
+          ...(sRules.invertTarget !== undefined ? { invertTarget: sRules.invertTarget } : {}),
+          ...(sRules.delayThreshold !== undefined ? { delayThreshold: sRules.delayThreshold } : {}),
+          ...(sRules.adaptiveModeLabel !== undefined ? { adaptiveModeLabel: sRules.adaptiveModeLabel } : {}),
+          ...(sRules.autoPausedByEvolution !== undefined ? { autoPausedByEvolution: sRules.autoPausedByEvolution } : {})
+        }
+      : {};
     if (sNameLower.includes('banker') || sNameLower.includes('banca')) {
-      return { baccaratPattern: [{ r: 0, c: 0, type: 'B' }, { r: 1, c: 0, type: '?' }] };
+      return { ...baseSystemFields, baccaratPattern: [{ r: 0, c: 0, type: 'B' }, { r: 1, c: 0, type: '?' }] };
     }
     if (sNameLower.includes('zig') || sNameLower.includes('zag')) {
-      return { baccaratPattern: [{ r: 0, c: 0, type: 'P' }, { r: 0, c: 1, type: 'B' }, { r: 0, c: 2, type: '?' }] };
+      return { ...baseSystemFields, baccaratPattern: [{ r: 0, c: 0, type: 'P' }, { r: 0, c: 1, type: 'B' }, { r: 0, c: 2, type: '?' }] };
     }
-    return sRules || { baccaratPattern: [{ r: 0, c: 0, type: 'P' }, { r: 1, c: 0, type: '?' }] };
+    return sRules ? { ...sRules, ...baseSystemFields, baccaratPattern: sRules.baccaratPattern || [{ r: 0, c: 0, type: 'P' }, { r: 1, c: 0, type: '?' }] } : { baccaratPattern: [{ r: 0, c: 0, type: 'P' }, { r: 1, c: 0, type: '?' }] };
   }
 };

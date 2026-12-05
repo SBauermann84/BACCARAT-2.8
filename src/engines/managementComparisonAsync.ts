@@ -4,9 +4,15 @@ import {
   ManagementComparisonSummary,
   runManagementModesComparison
 } from './backtestEngine';
+import {
+  runUnifiedCalibration,
+  UnifiedCalibrationRequest,
+  UnifiedCalibrationResult
+} from './unifiedCalibration';
 import type {
   ManagementComparisonWorkerRequest,
-  ManagementComparisonWorkerResponse
+  UnifiedCalibrationWorkerRequest,
+  WorkerResponseMessage
 } from './managementComparison.worker';
 
 let sharedWorker: Worker | null = null;
@@ -16,12 +22,12 @@ let nextRequestId = 1;
 const pendingCallbacks = new Map<
   number,
   {
-    resolve: (res: ManagementComparisonSummary) => void;
+    resolve: (res: any) => void;
     reject: (err: Error) => void;
   }
 >();
 
-function sanitizeStrategiesForWorker(strategies?: Strategy[]): Strategy[] {
+export function sanitizeStrategiesForWorker(strategies?: Strategy[]): Strategy[] {
   if (!Array.isArray(strategies) || strategies.length === 0) return [];
   return strategies.map((s) => ({
     id: s.id,
@@ -41,9 +47,18 @@ function sanitizeStrategiesForWorker(strategies?: Strategy[]): Strategy[] {
           predictedEntry: (s.rules as any).predictedEntry,
           minedId: (s.rules as any).minedId,
           patternName: (s.rules as any).patternName,
-          strategyId: (s.rules as any).strategyId
+          strategyId: (s.rules as any).strategyId,
+          roadSource: (s.rules as any).roadSource,
+          patternLength: (s.rules as any).patternLength,
+          invertTarget: (s.rules as any).invertTarget,
+          delayThreshold: (s.rules as any).delayThreshold,
+          adaptiveModeLabel: (s.rules as any).adaptiveModeLabel,
+          autoPausedByEvolution: (s.rules as any).autoPausedByEvolution,
+          maxGale: (s.rules as any).maxGale,
+          progressionMode: (s.rules as any).progressionMode
         }
       : {},
+    management: s.management ? { ...s.management } : undefined,
     performance: s.performance
   })) as Strategy[];
 }
@@ -84,7 +99,7 @@ function getOrCreateWorker(): Worker | null {
       { type: 'module' }
     );
 
-    sharedWorker.onmessage = (event: MessageEvent<ManagementComparisonWorkerResponse>) => {
+    sharedWorker.onmessage = (event: MessageEvent<WorkerResponseMessage>) => {
       const { requestId, success, result, error } = event.data;
       const pending = pendingCallbacks.get(requestId);
       if (!pending) return;
@@ -93,7 +108,7 @@ function getOrCreateWorker(): Worker | null {
       if (success && result) {
         pending.resolve(result);
       } else {
-        pending.reject(new Error(error || 'Worker comparison error'));
+        pending.reject(new Error(error || 'Worker execution error'));
       }
     };
 
@@ -169,11 +184,10 @@ export function runManagementModesComparisonAsync(
     pendingCallbacks.set(requestId, {
       resolve: (res) => {
         signal?.removeEventListener('abort', onAbort);
-        resolve(res);
+        resolve(res as ManagementComparisonSummary);
       },
       reject: (err) => {
         signal?.removeEventListener('abort', onAbort);
-        // Automatic fallback if worker errored unexpectedly
         if (workerFailed) {
           try {
             resolve(runManagementModesComparison(history, gameType, bankrollAmount, options));
@@ -188,6 +202,7 @@ export function runManagementModesComparisonAsync(
     });
 
     const payload: ManagementComparisonWorkerRequest = {
+      kind: 'compare',
       requestId,
       history: sanitizeHistoryForWorker(history),
       gameType,
@@ -196,7 +211,9 @@ export function runManagementModesComparisonAsync(
         strategies: sanitizeStrategiesForWorker(options?.strategies),
         sourceMode: options?.sourceMode,
         tableMinChip: options?.tableMinChip,
-        adaptToBankroll: options?.adaptToBankroll
+        adaptToBankroll: options?.adaptToBankroll,
+        includePausedStrategies: options?.includePausedStrategies,
+        includeZeroEntrySummaries: options?.includeZeroEntrySummaries
       }
     };
 
@@ -207,6 +224,104 @@ export function runManagementModesComparisonAsync(
       signal?.removeEventListener('abort', onAbort);
       try {
         resolve(runManagementModesComparison(history, gameType, bankrollAmount, options));
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+  });
+}
+
+export function runUnifiedCalibrationAsync(
+  req: UnifiedCalibrationRequest,
+  signal?: AbortSignal
+): Promise<UnifiedCalibrationResult> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+
+  const worker = getOrCreateWorker();
+  if (!worker) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (signal?.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        try {
+          resolve(runUnifiedCalibration(req));
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      }, 0);
+
+      if (signal) {
+        signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            reject(new DOMException('Aborted', 'AbortError'));
+          },
+          { once: true }
+        );
+      }
+    });
+  }
+
+  const requestId = nextRequestId++;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      if (pendingCallbacks.has(requestId)) {
+        pendingCallbacks.delete(requestId);
+        reject(new DOMException('Aborted', 'AbortError'));
+      }
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    pendingCallbacks.set(requestId, {
+      resolve: (res) => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(res as UnifiedCalibrationResult);
+      },
+      reject: (err) => {
+        signal?.removeEventListener('abort', onAbort);
+        if (workerFailed) {
+          try {
+            resolve(runUnifiedCalibration(req));
+            return;
+          } catch (fallbackErr) {
+            reject(fallbackErr instanceof Error ? fallbackErr : err);
+            return;
+          }
+        }
+        reject(err);
+      }
+    });
+
+    const sanitizedReq: UnifiedCalibrationRequest = {
+      ...req,
+      history: sanitizeHistoryForWorker(req.history),
+      strategies: sanitizeStrategiesForWorker(req.strategies),
+      deletedSystemStrategyIds: Array.isArray(req.deletedSystemStrategyIds)
+        ? [...req.deletedSystemStrategyIds]
+        : []
+    };
+
+    const message: UnifiedCalibrationWorkerRequest = {
+      kind: 'calibrate',
+      requestId,
+      payload: sanitizedReq
+    };
+
+    try {
+      worker.postMessage(message);
+    } catch {
+      pendingCallbacks.delete(requestId);
+      signal?.removeEventListener('abort', onAbort);
+      try {
+        resolve(runUnifiedCalibration(req));
       } catch (err) {
         reject(err instanceof Error ? err : new Error(String(err)));
       }

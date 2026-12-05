@@ -324,6 +324,113 @@ export function buildBaccaratRoadSnapshot(chronoSubHistory: GameResult[]): Bacca
   };
 }
 
+export function createIncrementalBaccaratRoadTracker(expectedLength: number = 300): {
+  advance: (outcome: BaccaratOutcome) => void;
+  snapshot: BaccaratRoadSnapshot;
+} {
+  const rows = 6;
+  const maxColsLimit = Math.max(120, expectedLength + 20);
+  const occupied: boolean[][] = Array.from({ length: Math.max(rows + 2, 12) }, () => Array(maxColsLimit).fill(false));
+  const bigRoadCells: BigRoadCell[] = [];
+  const bigEyeSignals: ('RED' | 'BLUE')[] = [];
+  const smallRoadSignals: ('RED' | 'BLUE')[] = [];
+  const cockroachSignals: ('RED' | 'BLUE')[] = [];
+
+  let lastWinner: 'P' | 'B' | null = null;
+  let currentColumnStart = 0;
+  let row = 0;
+  let col = 0;
+  let pendingTiesAtStart = 0;
+
+  const getColHeight = (colIndex: number): number => {
+    if (colIndex < 0) return 0;
+    let height = 0;
+    const maxRows = Math.min(50, occupied.length);
+    for (let r = 0; r < maxRows; r++) {
+      if (occupied[r]?.[colIndex]) height++;
+      else break;
+    }
+    return height;
+  };
+
+  const pushDerivedForCell = (r: number, c: number, gap: number, targetSignals: ('RED' | 'BLUE')[]) => {
+    if (!((c === gap && r >= 1) || c > gap)) return;
+    if (r === 0) {
+      const h1 = getColHeight(c - 1);
+      const h2 = getColHeight(c - 1 - gap);
+      targetSignals.push(h1 === h2 ? 'RED' : 'BLUE');
+    } else {
+      const targetCol = c - gap;
+      const hasCellAtSameRow = targetCol >= 0 && Boolean(occupied[r]?.[targetCol]);
+      if (hasCellAtSameRow) {
+        targetSignals.push('RED');
+      } else {
+        const hasCellAtRowAbove = targetCol >= 0 && r > 0 && Boolean(occupied[r - 1]?.[targetCol]);
+        targetSignals.push(hasCellAtRowAbove ? 'BLUE' : 'RED');
+      }
+    }
+  };
+
+  const advance = (outcome: BaccaratOutcome) => {
+    if (outcome === 'T') {
+      if (bigRoadCells.length > 0) {
+        bigRoadCells[bigRoadCells.length - 1].tieCount += 1;
+      } else {
+        pendingTiesAtStart += 1;
+      }
+      return;
+    }
+
+    if (lastWinner === null) {
+      lastWinner = outcome;
+      row = 0;
+      col = 0;
+      currentColumnStart = 0;
+    } else if (outcome === lastWinner) {
+      if (row + 1 < rows && !occupied[row + 1]?.[col]) {
+        row++;
+      } else {
+        col++;
+      }
+    } else {
+      lastWinner = outcome;
+      currentColumnStart = currentColumnStart + 1;
+      col = currentColumnStart;
+      while (occupied[0]?.[col]) {
+        col++;
+      }
+      currentColumnStart = col;
+      row = 0;
+    }
+
+    if (occupied[row]) {
+      occupied[row][col] = true;
+    }
+
+    bigRoadCells.push({
+      winner: outcome,
+      tieCount: pendingTiesAtStart,
+      row,
+      col
+    });
+    pendingTiesAtStart = 0;
+
+    pushDerivedForCell(row, col, 1, bigEyeSignals);
+    pushDerivedForCell(row, col, 2, smallRoadSignals);
+    pushDerivedForCell(row, col, 3, cockroachSignals);
+  };
+
+  return {
+    advance,
+    snapshot: {
+      bigRoadCells,
+      bigEyeSignals,
+      smallRoadSignals,
+      cockroachSignals
+    }
+  };
+}
+
 /**
  * Evaluates a mined pattern using a precomputed chronological slice and optional precomputed road snapshot.
  * Ideal for high-speed loops (e.g., 20,000-round backtests) without repeating Big Road builds.

@@ -41,7 +41,6 @@ export enum ManagementMode {
   MARTINGALE = 'martingale',
   SOROS = 'soros',
   FIBONACCI = 'fibonacci',
-  FIXED = 'fixed',
   CYCLIC = 'cyclic',
   SISTEMA_2_GANHOS = 'sistema_2_ganhos',
   SISTEMA_2U_REC1 = 'sistema_2u_rec1',
@@ -94,6 +93,8 @@ export interface ManagementConfig {
   adaptiveSensitivity?: AdaptiveSensitivity;
   initialBalance?: number;
   oscarCycleResetTimestamps?: number[];
+  cycleResetAfterRoundId?: string;
+  cycleResetTimestamp?: number;
 }
 
 export type AdaptiveSensitivity = 'auto' | 'low' | 'medium' | 'high';
@@ -108,6 +109,17 @@ export interface Session {
   profit: number;
   history: GameResult[];
   status: 'active' | 'finished';
+}
+
+export interface StrategyIdealModeSummary {
+  mode: ManagementMode;
+  label: string;
+  score: number;
+  winRate10: number;
+  stopLossRate: number;
+  positiveRate: number;
+  avgProfit: number;
+  maxDrawdownPct: number;
 }
 
 export interface Strategy {
@@ -125,6 +137,9 @@ export interface Strategy {
     losses: number;
     roi: number;
     maxDrawdown: number;
+    bestManagementMode?: ManagementMode;
+    bestManagementLabel?: string;
+    topManagementModes?: StrategyIdealModeSummary[];
   };
 }
 

@@ -462,7 +462,7 @@ test('10. Replay de histórico (GameResult newest-first) com reset timestamps ex
   assert.equal(replayedWithReset.HISTORICO_RESULTADOS.length, 4);
 });
 
-test('11. Integração completa com progressionEngine.ts e backtestEngine.ts (19 modos em Modo Dinâmico)', () => {
+test('11. Integração completa com progressionEngine.ts e backtestEngine.ts (18 modos em Modo Dinâmico)', () => {
   const cfg = makeBaccaratConfig(ManagementMode.OSCAR_GRID_ULTIMATE, { minChip: 1, initialBet: 1 });
   let state = getInitialProgressionState(cfg, 1);
 

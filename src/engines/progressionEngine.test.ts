@@ -398,13 +398,15 @@ test('backtestEngine evaluates Baccarat 0.95 Banker payout and 18-mode compariso
   const bt = runBacktest(
     historyNewestFirst,
     bankerStrategy,
-    makeBaccaratConfig(ManagementMode.FIXED, { initialBet: 10, minChip: 10, minBet: 10 })
+    makeBaccaratConfig(ManagementMode.MARTINGALE, { initialBet: 10, minChip: 10, minBet: 10, levels: 0 })
   );
   assert.ok(bt.wins > 0);
   assert.ok(bt.losses > 0);
 
   const comp = runManagementModesComparison(historyNewestFirst, GameType.BACCARAT, 1000);
+  assert.equal(comp.modes.length, 18);
   assert.equal(comp.modes.length, Object.values(ManagementMode).length);
+  assert.equal((ManagementMode as Record<string, string>).FIXED, undefined);
   assert.equal(comp.initialBet, 10);
 });
 
@@ -671,10 +673,6 @@ test('getManagementLevelSummary matches per-level bet and cumulative Stop Loss a
   const osc3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.OSCARS_GRIND, { levels: 3 }), 1000, 1);
   assert.equal(osc3.levelBet, 1);
   assert.equal(osc3.cumulativeStopLoss, 4);
-
-  const fixed3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.FIXED, { levels: 3 }), 1000, 1);
-  assert.equal(fixed3.levelBet, 1);
-  assert.equal(fixed3.cumulativeStopLoss, 4);
 
   const kelly3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.KELLY_CRITERION, { levels: 3 }), 1000, 1);
   assert.equal(kelly3.levelLabel, '2%');

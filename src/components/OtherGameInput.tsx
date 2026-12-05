@@ -117,7 +117,6 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
       case ManagementMode.KELLY_CRITERION: return 'Critério de Kelly';
       case ManagementMode.FIBONACCI: return 'Fibonacci';
       case ManagementMode.CYCLIC: return 'Cíclico';
-      case ManagementMode.FIXED: return 'Mão Fixa';
       case ManagementMode.SISTEMA_2_GANHOS: return 'Sistema 2 Ganhos';
       case ManagementMode.SISTEMA_2U_REC1: return 'Sistema +2U / -1U';
       case ManagementMode.D_ALEMBERT: return "D'Alembert";
@@ -375,7 +374,6 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
               <span className="text-xs md:text-sm font-mono font-black text-emerald-400">➔ R$ {nextBetOnWin.toFixed(2)}</span>
             </div>
             <p className="text-xs text-zinc-400 leading-normal">
-              {config.mode === ManagementMode.FIXED && 'Mão fixa mantida.'}
               {config.mode === ManagementMode.MARTINGALE && 'Recupera as perdas e retorna à mão inicial (1U / G0).'}
               {config.mode === ManagementMode.SOROS && 'Incorpora o lucro na próxima aposta até completar os níveis.'}
               {config.mode === ManagementMode.REVERSE_MARTINGALE && 'Multiplica a aposta na sequência positiva até o limite de níveis.'}
@@ -405,7 +403,6 @@ const OtherGameInput: React.FC<OtherGameInputProps> = ({
               <span className="text-xs md:text-sm font-mono font-black text-red-400">➔ R$ {nextBetOnLoss.toFixed(2)}</span>
             </div>
             <p className="text-xs text-zinc-400 leading-normal">
-              {config.mode === ManagementMode.FIXED && 'Mão preserva valor plano.'}
               {config.mode === ManagementMode.MARTINGALE && 'Dobra o valor da aposta (2x) para o próximo nível.'}
               {config.mode === ManagementMode.SOROS && 'Reseta imediatamente para 1U.'}
               {config.mode === ManagementMode.REVERSE_MARTINGALE && 'Reseta imediatamente para 1U.'}

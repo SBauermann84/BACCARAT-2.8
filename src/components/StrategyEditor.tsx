@@ -113,10 +113,20 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
   const initialMaxGale = strategy.management?.levels !== undefined 
     ? strategy.management.levels 
     : (strategy.rules?.maxGale !== undefined ? strategy.rules.maxGale : 2);
-  const initialProgressionMode = strategy.management?.mode || strategy.rules?.progressionMode || ManagementMode.MARTINGALE;
+  const validModes = Object.values(ManagementMode) as string[];
+  const rawInitialProgression = strategy.management?.mode || strategy.rules?.progressionMode;
+  const testedIdealMode = strategy.performance?.bestManagementMode;
+  const initialProgressionMode: ManagementMode | '' =
+    rawInitialProgression && validModes.includes(rawInitialProgression as string)
+      ? (rawInitialProgression as ManagementMode)
+      : testedIdealMode && validModes.includes(testedIdealMode)
+        ? testedIdealMode
+        : rawInitialProgression === 'fixed'
+          ? ''
+          : ManagementMode.MARTINGALE;
 
   const [maxGale, setMaxGale] = useState<number>(initialMaxGale);
-  const [progressionMode, setProgressionMode] = useState<ManagementMode>(initialProgressionMode);
+  const [progressionMode, setProgressionMode] = useState<ManagementMode | ''>(initialProgressionMode);
   const [toastMessage, setToastMessage] = useState<string>('');
   const [copiedToast, setCopiedToast] = useState<boolean>(false);
   const [showJsonModal, setShowJsonModal] = useState<'export' | 'import' | null>(null);
@@ -189,6 +199,7 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
   };
 
   const handleDuplicate = () => {
+    const resolvedMode = progressionMode || strategy.performance?.bestManagementMode || (strategy.management?.mode as any) || (strategy.rules?.progressionMode as any);
     const newStrategy: Strategy = {
       ...strategy,
       id: 'custom-' + Date.now(),
@@ -199,7 +210,7 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
         bets,
         baccaratPattern,
         maxGale,
-        progressionMode,
+        ...(resolvedMode ? { progressionMode: resolvedMode } : {}),
         triggerConfig: {
           selectedPositions,
           minDelay,
@@ -227,7 +238,7 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
       },
       management: {
         ...(strategy.management || {} as any),
-        mode: progressionMode,
+        ...(resolvedMode ? { mode: resolvedMode } : {}),
         levels: maxGale,
         initialBet: totalBet > 0 ? totalBet : (strategy.management?.initialBet || 1)
       }
@@ -381,8 +392,12 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
       if (parsed.gameType) setGameType(parsed.gameType);
       if (parsed.maxGale !== undefined) setMaxGale(parsed.maxGale);
       if (parsed.rules?.maxGale !== undefined) setMaxGale(parsed.rules.maxGale);
-      if (parsed.progressionMode) setProgressionMode(parsed.progressionMode);
-      if (parsed.rules?.progressionMode) setProgressionMode(parsed.rules.progressionMode);
+      const coerceImportedMode = (m: any): ManagementMode | '' =>
+        Object.values(ManagementMode).includes(m as ManagementMode)
+          ? (m as ManagementMode)
+          : '';
+      if (parsed.progressionMode !== undefined) setProgressionMode(coerceImportedMode(parsed.progressionMode));
+      if (parsed.rules?.progressionMode !== undefined) setProgressionMode(coerceImportedMode(parsed.rules.progressionMode));
       if (parsed.rules?.bets) setBets(parsed.rules.bets);
       if (parsed.rules?.baccaratPattern) setBaccaratPattern(parsed.rules.baccaratPattern);
       
@@ -1472,7 +1487,7 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
 
       const baseBetUnits = totalBet > 0 ? totalBet : 1;
       const simMgmtConfig: ManagementConfig = {
-        mode: progressionMode,
+        mode: (progressionMode || ManagementMode.MARTINGALE) as ManagementMode,
         profile: RiskProfile.MODERATE,
         initialBet: baseBetUnits,
         minBet: 1,
@@ -2383,6 +2398,7 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
             {/* Salvar */}
             <button 
               onClick={() => {
+                const resolvedMode = progressionMode || strategy.performance?.bestManagementMode || (strategy.management?.mode as any) || (strategy.rules?.progressionMode as any);
                 const updatedStrategy: Strategy = { 
                   ...strategy, 
                   name, 
@@ -2392,7 +2408,7 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                     bets, 
                     baccaratPattern,
                     maxGale,
-                    progressionMode,
+                    ...(resolvedMode ? { progressionMode: resolvedMode } : {}),
                     triggerConfig: {
                       selectedPositions,
                       minDelay,
@@ -2420,7 +2436,7 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                   },
                   management: {
                     ...(strategy.management || {} as any),
-                    mode: progressionMode,
+                    ...(resolvedMode ? { mode: resolvedMode } : {}),
                     levels: maxGale,
                     initialBet: totalBet > 0 ? totalBet : (strategy.management?.initialBet || 1)
                   }
@@ -2628,7 +2644,7 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                   <Sliders size={14} className="text-[#c6a34f]" /> Gestão & Progressão Recomendada
                 </h3>
                 <span className="text-[10px] font-mono font-bold bg-[#c6a34f]/10 text-[#c6a34f] px-2 py-0.5 rounded-full border border-[#c6a34f]/30">
-                  G{maxGale} • {progressionMode.toUpperCase().replace(/_/g, ' ')}
+                  G{maxGale} • {progressionMode ? progressionMode.toUpperCase().replace(/_/g, ' ') : 'DEFINIR VIA 18 MODOS IA'}
                 </span>
               </div>
 
@@ -2641,7 +2657,7 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                     </span>
                     <span className="text-[10px] text-white/50">
                       {maxGale === 0 
-                        ? 'G0: Mão Fixa (Sem Gale / Sem Repetição)' 
+                        ? 'G0: Entrada Única (Sem Gale / Sem Repetição)' 
                         : maxGale === 1 
                         ? 'G1: 1 tentativa de recuperação'
                         : maxGale === 2 
@@ -2734,12 +2750,18 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                   <select
                     value={progressionMode}
                     onChange={(e) => setProgressionMode(e.target.value as ManagementMode)}
-                    className="w-full bg-black border border-white/10 focus:border-[#c6a34f] text-[#c6a34f] rounded-xl px-3 py-2.5 text-xs font-bold uppercase tracking-wider outline-none cursor-pointer"
+                    className={`w-full bg-black border border-white/10 focus:border-[#c6a34f] rounded-xl px-3 py-2.5 text-xs font-bold uppercase tracking-wider outline-none cursor-pointer ${
+                      progressionMode ? 'text-[#c6a34f]' : 'text-amber-300'
+                    }`}
                   >
+                    {!progressionMode && (
+                      <option value="" disabled>
+                        Modo legado (Mão Fixa) · Selecione ou calibre nos 18 Modos IA...
+                      </option>
+                    )}
                     <option value={ManagementMode.MARTINGALE}>Martingale (Dobra a cada perda)</option>
                     <option value={ManagementMode.SOROS}>Soros (Alavancagem nos lucros)</option>
                     <option value={ManagementMode.FIBONACCI}>Fibonacci (1, 1, 2, 3, 5, 8, 13...)</option>
-                    <option value={ManagementMode.FIXED}>Mão Fixa / Flat Bet (Sem progressão)</option>
                     <option value={ManagementMode.CYCLIC}>Cíclico (Reset periódico após ciclo)</option>
                     <option value={ManagementMode.SISTEMA_2_GANHOS}>Sistema 2 Ganhos (Meta de 2 vitórias seguidas)</option>
                     <option value={ManagementMode.SISTEMA_2U_REC1}>Sistema 2U Rec 1 (Aposta 2U, recupera 1U)</option>
@@ -2759,10 +2781,10 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
 
                   {/* Informação explicativa sobre a progressão selecionada */}
                   <div className="bg-black/60 p-2.5 rounded-lg border border-white/5 text-[11px] text-white/60 leading-relaxed">
+                    {!progressionMode && "Configuração antiga apontava para Mão Fixa (removida). Ao salvar sem escolher manualmente, os testes dos 18 Modos IA definirão o modo ideal quando houver histórico suficiente."}
                     {progressionMode === ManagementMode.MARTINGALE && "Multiplica a unidade após cada perda para recuperar todo o montante e garantir 1 lucro base no primeiro acerto."}
                     {progressionMode === ManagementMode.SOROS && "Reinveste os lucros obtidos na rodada anterior para alavancar bancas rapidamente com risco limitado ao investimento inicial."}
                     {progressionMode === ManagementMode.FIBONACCI && "Avança um passo na sequência de Fibonacci (1,1,2,3,5,8...) em perdas e recua dois passos em vitórias."}
-                    {progressionMode === ManagementMode.FIXED && "Mantém rigorosamente o mesmo valor de aposta em todas as rodadas (gestão conservadora de mão fixa)."}
                     {progressionMode === ManagementMode.CYCLIC && "Executa um ciclo controlado de entradas e reseta imediatamente para o valor base ao completar o ciclo."}
                     {progressionMode === ManagementMode.SISTEMA_2_GANHOS && "Foca em encerrar ciclos assim que conquistar duas vitórias consecutivas."}
                     {progressionMode === ManagementMode.SISTEMA_2U_REC1 && "Inicia com 2 unidades e adota recuperação suave de 1 unidade para mitigar drawdowns."}

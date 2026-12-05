@@ -122,11 +122,12 @@ export const strategyEngine = {
           }
         } else if (enrichedRules?.sequencePattern && Array.isArray(enrichedRules.sequencePattern) && enrichedRules.sequencePattern.length > 0 && enrichedRules?.predictedEntry) {
           signalValue = evaluateBaccaratSequencePattern(enrichedRules.sequencePattern, enrichedRules.predictedEntry, history);
+        } else if (enrichedRules?.baccaratPattern && Array.isArray(enrichedRules.baccaratPattern) && enrichedRules.baccaratPattern.length > 0) {
+          const explicitTarget = enrichedRules.predictedEntry || enrichedRules.bets?.[0]?.target;
+          signalValue = checkBaccaratPattern(enrichedRules.baccaratPattern, history, explicitTarget);
         } else if (enrichedRules && enrichedRules.predictedEntry) {
           // Mined strategy with explicit predicted entry
           signalValue = enrichedRules.predictedEntry === 'BANKER' ? 'B' : enrichedRules.predictedEntry === 'PLAYER' ? 'P' : 'T';
-        } else if (enrichedRules && enrichedRules.baccaratPattern) {
-          signalValue = checkBaccaratPattern(enrichedRules.baccaratPattern, history);
         }
 
         if (signalValue) {
@@ -417,7 +418,11 @@ export function evaluateBaccaratSequencePattern(
   return normalizeBaccaratOutcome(predictedEntry);
 }
 
-export function checkBaccaratPattern(pattern: any[], history: GameResult[]): string | null {
+export function checkBaccaratPattern(
+  pattern: any[],
+  history: GameResult[],
+  explicitPredictedEntry?: string
+): string | null {
   if (!pattern || pattern.length === 0) return null;
   
   const signalCell = pattern.find(p => p.type === '?');
@@ -428,11 +433,11 @@ export function checkBaccaratPattern(pattern: any[], history: GameResult[]): str
 
   // Chronological history for Bead Plate mapping
   const chrono = [...history].reverse();
-  const grid: Record<string, string> = {};
+  const grid: Record<string, 'P' | 'B' | 'T'> = {};
   chrono.forEach((h, i) => {
     const r = i % 6;
     const c = Math.floor(i / 6);
-    grid[`${r},${c}`] = h.result; 
+    grid[`${r},${c}`] = normalizeBaccaratOutcome(h.result);
   });
 
   // Alignment: Anchor the pattern based on the most recent non-signal cell
@@ -450,7 +455,7 @@ export function checkBaccaratPattern(pattern: any[], history: GameResult[]): str
   const matches = otherCells.every(p => {
     const targetR = p.r + offR;
     const targetC = p.c + offC;
-    return grid[`${targetR},${targetC}`] === p.type;
+    return grid[`${targetR},${targetC}`] === normalizeBaccaratOutcome(p.type);
   });
   
   if (matches) {
@@ -460,8 +465,11 @@ export function checkBaccaratPattern(pattern: any[], history: GameResult[]): str
     
     // If the signal position corresponds to the NEXT result index
     if (qI === chrono.length) {
-       // Now find the BEST outcome for this trigger in the whole history
-       const outcomes = { PLAYER: 0, BANKER: 0, TIE: 0 };
+       if (explicitPredictedEntry) {
+         return normalizeBaccaratOutcome(explicitPredictedEntry);
+       }
+       // Otherwise find the BEST outcome for this trigger in the whole history
+       const outcomes = { P: 0, B: 0, T: 0 };
        
        for (let i = 0; i < chrono.length; i++) {
           const cR = i % 6;
@@ -469,20 +477,20 @@ export function checkBaccaratPattern(pattern: any[], history: GameResult[]): str
           const oR = cR - anchorCell.r;
           const oC = cC - anchorCell.c;
           
-          const m = otherCells.every(p => grid[`${p.r + oR},${p.c + oC}`] === p.type);
+          const m = otherCells.every(p => grid[`${p.r + oR},${p.c + oC}`] === normalizeBaccaratOutcome(p.type));
           if (m) {
              const nextVal = grid[`${signalCell.r + oR},${signalCell.c + oC}`];
              if (nextVal) {
-                outcomes[nextVal as 'PLAYER'|'BANKER'|'TIE']++;
+                outcomes[nextVal]++;
              }
           }
        }
 
-       const maxWins = Math.max(outcomes.PLAYER, outcomes.BANKER, outcomes.TIE);
+       const maxWins = Math.max(outcomes.P, outcomes.B, outcomes.T);
        if (maxWins === 0) return null;
 
-       if (outcomes.PLAYER === maxWins) return 'P';
-       if (outcomes.BANKER === maxWins) return 'B';
+       if (outcomes.P === maxWins) return 'P';
+       if (outcomes.B === maxWins) return 'B';
        return 'T';
     }
   }
