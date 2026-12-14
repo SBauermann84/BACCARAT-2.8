@@ -3,7 +3,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { safeStorage, createCoalescedStorage } from '../utils/safeStorage';
 import { GameType, GameResult, Bankroll, Session, Strategy, ManagementMode, ManagementConfig, RiskProfile, AdaptiveSensitivity } from '../types';
 import { dailyStatsService, DailyStatsRecord } from '../services/dailyStatsService';
-import { calculateCumulativeGaleLoss, clampManagementLevels } from '../engines/progressionEngine';
+import { calculateCumulativeGaleLoss, calculateMaxLevelsForBankrollShare, clampManagementLevels } from '../engines/progressionEngine';
 import { 
   getInitialMinedBaccaratStrategies, 
   mineBaccaratPatterns, 
@@ -810,6 +810,48 @@ export const useAppStore = create<AppState>()(
         const historyKey = 'historyBaccarat';
         const currentBankrollKey = 'bankrollBaccarat';
         const currentBankroll = state[currentBankrollKey] || state.bankroll;
+        const currentOps = state[historyKey] || [];
+        const hasExecutedOps = currentOps.some(
+          (op) => op.isWin !== undefined || Math.abs(op.profit || 0) > 0.001
+        );
+
+        let nextDailyHistory = state.dailyHistory || [];
+        if (hasExecutedOps) {
+          const localRecords = dailyStatsService.getLocalDailyStatsSync();
+          const mergedMap = new Map<string, DailyStatsRecord>();
+          for (const rec of localRecords) {
+            if (rec?.id) mergedMap.set(rec.id, rec);
+          }
+          for (const rec of nextDailyHistory) {
+            if (rec?.id && !mergedMap.has(rec.id)) {
+              mergedMap.set(rec.id, rec);
+            }
+          }
+          const existingAll = Array.from(mergedMap.values());
+          const existingBaccarat = existingAll.filter((r) => r.gameType === GameType.BACCARAT);
+          const maxOpNumber = existingBaccarat.reduce((max, r) => Math.max(max, r.operationNumber || 0), 0);
+          const operationNumber = Math.max(existingBaccarat.length, maxOpNumber) + 1;
+          const recordDate = state.activeOperationalDateBaccarat || new Date().toLocaleDateString('sv-SE');
+
+          const calculated = dailyStatsService.calculateDailyStats(
+            recordDate,
+            GameType.BACCARAT,
+            currentOps,
+            currentBankroll.initialBalance,
+            currentBankroll.balance,
+            'Sessão encerrada ao resetar rodadas.',
+            currentBankroll.management?.levels ?? 3,
+            operationNumber
+          );
+
+          void dailyStatsService.saveDailyStats(calculated);
+          mergedMap.set(calculated.id, calculated);
+          nextDailyHistory = Array.from(mergedMap.values()).sort((a, b) => {
+            const dateCompare = b.date.localeCompare(a.date);
+            if (dateCompare !== 0) return dateCompare;
+            return (b.operationNumber || 0) - (a.operationNumber || 0);
+          });
+        }
 
         const autoStopLoss = currentBankroll.management
           ? calculateCumulativeGaleLoss(currentBankroll.management, currentBankroll.initialBalance, 1)
@@ -844,7 +886,8 @@ export const useAppStore = create<AppState>()(
           [currentBankrollKey]: updatedBankroll,
           history: [], 
           bankroll: updatedBankroll,
-          strategies: updatedStrategies
+          strategies: updatedStrategies,
+          dailyHistory: nextDailyHistory
         };
       }),
 
@@ -912,28 +955,39 @@ export const useAppStore = create<AppState>()(
       }),
       
       updateBankroll: (update) => set((state) => {
-        const syncManagementChips = (baseMgmt: any, patchMgmt?: any) => {
+        const syncManagementChips = (baseMgmt: any, patchMgmt?: any, currentBalanceForAutoLevels?: number) => {
           const merged = patchMgmt ? { ...(baseMgmt || {}), ...patchMgmt } : { ...(baseMgmt || {}) };
+          if (merged.gameTarget === undefined) {
+            merged.gameTarget = GameType.BACCARAT;
+          }
+          if (merged.minBet === undefined || merged.minBet < 1) {
+            merged.minBet = 1.00;
+          }
           if (patchMgmt) {
             if (patchMgmt.minChip !== undefined && patchMgmt.initialBet === undefined) {
               merged.initialBet = patchMgmt.minChip;
             } else if (patchMgmt.initialBet !== undefined && patchMgmt.minChip === undefined) {
               merged.minChip = patchMgmt.initialBet;
             }
+            const modeChanged = patchMgmt.mode !== undefined && patchMgmt.mode !== baseMgmt?.mode;
             if (
-              patchMgmt.mode !== undefined &&
-              patchMgmt.mode !== baseMgmt?.mode &&
+              modeChanged &&
               !Object.prototype.hasOwnProperty.call(patchMgmt, 'cycleResetAfterRoundId')
             ) {
               merged.cycleResetAfterRoundId = undefined;
               merged.cycleResetTimestamp = undefined;
             }
+            const levelsExplicitlyChanged = patchMgmt.levels !== undefined && patchMgmt.levels !== baseMgmt?.levels;
+            if (modeChanged && !levelsExplicitlyChanged) {
+              const targetBalance =
+                Number.isFinite(currentBalanceForAutoLevels) && (currentBalanceForAutoLevels as number) > 0
+                  ? (currentBalanceForAutoLevels as number)
+                  : (merged.initialBalance || 1000);
+              merged.levels = calculateMaxLevelsForBankrollShare(merged, targetBalance, 0.5, 1);
+            }
           }
           if (merged.levels !== undefined) {
             merged.levels = clampManagementLevels(merged.levels);
-          }
-          if (merged.minBet === undefined || merged.minBet < 1) {
-            merged.minBet = 1.00;
           }
           delete merged.stakeMultiplier;
           delete merged.manualGaleChips;
@@ -944,7 +998,13 @@ export const useAppStore = create<AppState>()(
         if (state.isSimulationMode) {
           const simBankrollKey = 'simulationBankrollBaccarat';
           const currentSimBankroll = state[simBankrollKey] || defaultBankrollBaccarat;
-          const mergedManagement = syncManagementChips(currentSimBankroll.management, update.management);
+          const effectiveSimBalance =
+            update.balance !== undefined
+              ? update.balance
+              : (update.initialBalance !== undefined && (state.simulationHistoryBaccarat || []).length === 0
+                  ? update.initialBalance
+                  : currentSimBankroll.balance);
+          const mergedManagement = syncManagementChips(currentSimBankroll.management, update.management, effectiveSimBalance);
 
           const newSimBankroll = {
             ...currentSimBankroll,
@@ -985,7 +1045,13 @@ export const useAppStore = create<AppState>()(
 
         const currentBankrollKey = 'bankrollBaccarat';
         const currentBankroll = state[currentBankrollKey] || defaultBankrollBaccarat;
-        const mergedManagement = syncManagementChips(currentBankroll.management, update.management);
+        const effectiveBalance =
+          update.balance !== undefined
+            ? update.balance
+            : (update.initialBalance !== undefined && (state.historyBaccarat || []).length === 0
+                ? update.initialBalance
+                : currentBankroll.balance);
+        const mergedManagement = syncManagementChips(currentBankroll.management, update.management, effectiveBalance);
 
         const newBankroll = { 
           ...currentBankroll, 
@@ -1475,7 +1541,8 @@ export const useAppStore = create<AppState>()(
 
         const existingRecords = await dailyStatsService.getAllDailyStats();
         const existingRecordsOfGameType = existingRecords.filter(r => r.gameType === GameType.BACCARAT);
-        const operationNumber = existingRecordsOfGameType.length + 1;
+        const maxOpNumber = existingRecordsOfGameType.reduce((max, r) => Math.max(max, r.operationNumber || 0), 0);
+        const operationNumber = Math.max(existingRecordsOfGameType.length, maxOpNumber) + 1;
         
         const calculated = dailyStatsService.calculateDailyStats(
           currentDate,

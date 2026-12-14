@@ -85,6 +85,22 @@ export interface DailyStatsRecord {
   operationNumber?: number;
 }
 
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, any>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 export const dailyStatsService = {
   onSyncCallback: null as ((records: DailyStatsRecord[]) => void) | null,
 
@@ -246,12 +262,13 @@ export const dailyStatsService = {
   // Save record permanently (Dual: Firestore + LocalStorage fallback)
   async saveDailyStats(record: DailyStatsRecord): Promise<void> {
     const localKey = 'casino_daily_stats_v1';
+    const cleanRecord = stripUndefinedDeep(record);
     
     // 1. Save to LocalStorage for safety and instant rendering
     try {
       const stored = safeStorage.getItem(localKey);
       const recordsMap = stored ? JSON.parse(stored) : {};
-      recordsMap[record.id] = record;
+      recordsMap[cleanRecord.id] = cleanRecord;
       safeStorage.setItem(localKey, JSON.stringify(recordsMap));
     } catch (err) {
       console.error("Erro ao salvar estatísticas no localStorage:", err);
@@ -259,17 +276,36 @@ export const dailyStatsService = {
 
     // 2. Save to cloud Firestore if connected (background non-blocking)
     if (db) {
-      const pathForWrite = `dailyStats/${record.id}`;
+      const pathForWrite = `dailyStats/${cleanRecord.id}`;
       (async () => {
         try {
-          const docRef = doc(db, 'dailyStats', record.id);
-          await setDoc(docRef, record);
-          console.log(`Estatísticas de ${record.date} (${record.gameType}) salvas em nuvem no Firestore.`);
+          const docRef = doc(db, 'dailyStats', cleanRecord.id);
+          await setDoc(docRef, cleanRecord);
+          console.log(`Estatísticas de ${cleanRecord.date} (${cleanRecord.gameType}) salvas em nuvem no Firestore.`);
         } catch (err) {
           console.warn(`Erro de Firestore ao salvar estatísticas em ${pathForWrite}:`, err);
         }
       })();
     }
+  },
+
+  // Synchronous read of local stats (100% offline safe)
+  getLocalDailyStatsSync(): DailyStatsRecord[] {
+    const localKey = 'casino_daily_stats_v1';
+    try {
+      const stored = safeStorage.getItem(localKey);
+      if (stored) {
+        const recordsMap = JSON.parse(stored);
+        return (Object.values(recordsMap) as DailyStatsRecord[]).sort((a, b) => {
+          const dateCompare = b.date.localeCompare(a.date);
+          if (dateCompare !== 0) return dateCompare;
+          return (b.operationNumber || 0) - (a.operationNumber || 0);
+        });
+      }
+    } catch (err) {
+      console.error("Erro ao ler localStorage:", err);
+    }
+    return [];
   },
 
   // Fetch all saved daily stats

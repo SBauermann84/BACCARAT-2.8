@@ -356,6 +356,40 @@ export const calculateCumulativeGaleLoss = (
   return safeRoundMoney(totalInvested);
 };
 
+/**
+ * Computes the highest progression level (0..100) whose cumulative Stop Loss
+ * fits within `bankrollShare` (default 0.5 = 50%) of `currentBalance`.
+ * Applies uniformly across all 18 management modes.
+ */
+export const calculateMaxLevelsForBankrollShare = (
+  config: ManagementConfig,
+  currentBalance: number,
+  bankrollShare: number = 0.5,
+  positionCount?: number
+): number => {
+  const safeBalance = Number.isFinite(currentBalance) && currentBalance > 0 ? currentBalance : 0;
+  if (safeBalance <= 0) return 0;
+
+  const safeShare = Number.isFinite(bankrollShare) && bankrollShare > 0 ? bankrollShare : 0.5;
+  const maxAllowedLoss = safeRoundMoney(safeBalance * safeShare);
+  let bestLevel = 0;
+
+  for (let lvl = 0; lvl <= MAX_MANAGEMENT_LEVELS; lvl++) {
+    const cumulativeLoss = calculateCumulativeGaleLoss(
+      { ...config, levels: lvl },
+      safeBalance,
+      positionCount
+    );
+    if (cumulativeLoss <= maxAllowedLoss + 1e-6) {
+      bestLevel = lvl;
+    } else {
+      break;
+    }
+  }
+
+  return bestLevel;
+};
+
 export interface ManagementLevelSummary {
   levelsCount: number;
   levelLabel: string;
