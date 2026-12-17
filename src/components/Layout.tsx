@@ -152,7 +152,7 @@ const Layout: React.FC<LayoutProps> = ({
     { id: 'bankroll', label: t('menu.management'), icon: ShieldCheck },
     { id: 'strategies', label: t('menu.strategies'), icon: TrendingUp },
     { id: 'dailyStats', label: lang === 'pt-BR' ? 'Estatísticas' : 'Daily Stats', icon: LayoutDashboard },
-    { id: 'backtest', label: lang === 'pt-BR' ? '18 Modos IA' : '18 Modes AI', icon: Sparkles },
+    { id: 'backtest', label: lang === 'pt-BR' ? '24 Modos IA' : '24 Modes AI', icon: Sparkles },
   ];
 
   const toolsNavGroup = [
@@ -240,21 +240,21 @@ const Layout: React.FC<LayoutProps> = ({
       </AnimatePresence>
 
       {/* Mobile Header */}
-      <div className={`sticky top-0 z-40 lg:hidden flex items-center justify-between p-3.5 ${showStopWinAlert ? 'bg-[#031d10]/95 border-emerald-500/40' : showStopLossAlert ? 'bg-[#200505]/95 border-red-500/40' : 'bg-[#0a0a0a]/95 border-[#c6a34f]/20'} backdrop-blur-md border-b shadow-md transition-colors duration-500`}>
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 bg-gradient-to-br from-[#c6a34f] to-[#a68233] rounded-lg flex items-center justify-center font-bold text-black italic">CA</div>
-          <div className="flex flex-col">
-            <span className="font-bold text-[#c6a34f] tracking-tighter uppercase leading-none">Casino Pattern AI</span>
+      <div className={`sticky top-0 z-40 lg:hidden flex items-center justify-between gap-2 px-3 py-3 ${showStopWinAlert ? 'bg-[#031d10]/95 border-emerald-500/40' : showStopLossAlert ? 'bg-[#200505]/95 border-red-500/40' : 'bg-[#0a0a0a]/95 border-[#c6a34f]/20'} backdrop-blur-md border-b shadow-md transition-colors duration-500`}>
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-8 h-8 shrink-0 bg-gradient-to-br from-[#c6a34f] to-[#a68233] rounded-lg flex items-center justify-center font-bold text-black italic">CA</div>
+          <div className="flex flex-col min-w-0">
+            <span className="font-bold text-xs sm:text-sm text-[#c6a34f] tracking-tighter uppercase leading-none truncate">Casino Pattern AI</span>
             {!isOnline && (
-              <span className="text-[7px] font-black tracking-widest text-amber-500 uppercase mt-1">
+              <span className="text-[7px] font-black tracking-widest text-amber-500 uppercase mt-1 truncate">
                 ● {t('header.offline')}
               </span>
             )}
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           {actions && <div className="scale-90 origin-right">{actions}</div>}
-          <button onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} className="p-1.5 rounded-lg bg-white/5 text-[#c6a34f]">
+          <button onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} aria-label="Abrir menu" className="p-1.5 rounded-lg bg-white/5 text-[#c6a34f] shrink-0">
             {isMobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
           </button>
         </div>
@@ -263,7 +263,7 @@ const Layout: React.FC<LayoutProps> = ({
       <div className="flex">
         {/* Sidebar */}
         <aside className={`
-          fixed inset-y-0 left-0 z-50 bg-[#0a0a0a] border-r border-[#c6a34f]/10 transition-all duration-300 ease-in-out lg:translate-x-0 lg:static h-screen lg:h-auto shrink-0 relative
+          fixed inset-y-0 left-0 z-50 bg-[#0a0a0a] border-r border-[#c6a34f]/10 transition-all duration-300 ease-in-out lg:translate-x-0 lg:relative h-screen lg:h-auto shrink-0
           ${isCollapsed ? 'w-20' : 'w-64'}
           ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}
         `}>

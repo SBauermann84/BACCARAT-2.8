@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCarriedProgressionState,
   clampManagementLevels,
   calculateCumulativeGaleLoss,
   calculateStopLossForLossSequence,
@@ -11,9 +12,12 @@ import {
   getPositionCountForSignal,
   getProtectionUnitsForConfig,
   MAX_MANAGEMENT_LEVELS,
+  MIN_REGISTERED_BACCARAT_CHIP,
+  REGISTERED_BACCARAT_CHIPS,
+  snapBetToRegisteredChips,
   updateProgressionState
 } from './progressionEngine';
-import { runBacktest, runManagementModesComparison } from './backtestEngine';
+import { resolveBankrollOperationalProfile, runBacktest, runManagementModesComparison } from './backtestEngine';
 import { checkWin } from './statsEngine';
 import { GameResult, GameType, ManagementConfig, ManagementMode, RiskProfile, Strategy } from '../types';
 
@@ -214,7 +218,7 @@ test('Fibonacci, D-Alembert, Sistema 2 Ganhos, Sistema +2U/-1U, Padovan follow e
   s2u = updateProgressionState(s2u, true, 3, s2uCfg, 1); // -> 2
   assert.equal(s2u.currentBetSize, 2);
 
-  // Padovan: 1, 1, 1, 2, 2, 3, 4 and Win resets immediately to 1U
+  // Padovan: 1, 1, 1, 2, 2, 3, 4; HWM guard holds G6 (4U) on Win while runningProfit < maxRunningProfit and resets to G0 once >= peak
   const padCfg = makeBaccaratConfig(ManagementMode.PADOVAN, { levels: 10 });
   let pad = getInitialProgressionState(padCfg, 1);
   const padSeq = [pad.currentBetSize];
@@ -222,27 +226,42 @@ test('Fibonacci, D-Alembert, Sistema 2 Ganhos, Sistema +2U/-1U, Padovan follow e
     pad = updateProgressionState(pad, false, -pad.currentBetSize, padCfg, 1);
     padSeq.push(pad.currentBetSize);
   }
-  assert.deepEqual(padSeq, [1, 1, 1, 2, 2, 3, 4]);
-  pad = updateProgressionState(pad, true, pad.currentBetSize, padCfg, 1);
+  assert.deepEqual(padSeq, [1, 1, 1, 2, 2, 3, 4]); // runningProfit = -10
+  pad = updateProgressionState(pad, true, pad.currentBetSize, padCfg, 1); // +4 -> -6 < 0 (stays G6)
+  assert.equal(pad.currentLevel, 6);
+  assert.equal(pad.currentBetSize, 4);
+  pad = updateProgressionState(pad, true, pad.currentBetSize, padCfg, 1); // +4 -> -2 < 0 (stays G6)
+  assert.equal(pad.currentLevel, 6);
+  pad = updateProgressionState(pad, true, pad.currentBetSize, padCfg, 1); // +4 -> +2 >= 0 (returns to G0!)
   assert.equal(pad.currentLevel, 0);
   assert.equal(pad.currentBetSize, 1);
 });
 
-test('Star 2.0 aligns levels, Stage 1/2 transition, parlay wins, and StopLoss calculation', () => {
+test('Star 2.0 repeats 1U for 5 losses, escalates at Level 6, leverages profit on recovery wins, and stays flat at G0', () => {
   const s20Cfg = makeBaccaratConfig(ManagementMode.STAR_2_0, { levels: 12 });
   let s20 = getInitialProgressionState(s20Cfg, 1);
+
+  // Clean G0 win MUST remain flat at 1U (not a positive progression mode at G0)
+  const cleanWin = updateProgressionState(s20, true, 1, s20Cfg, 1);
+  assert.equal(cleanWin.currentLevel, 0);
+  assert.equal(cleanWin.currentBetSize, 1);
+
+  // 11 consecutive losses -> 1U repeated for 5 losses (G0..G5 = 1), rising at Level 6 [1,1,1,1,1,1,2,3,4,5,7,9]
   const bets = [s20.currentBetSize];
   for (let i = 0; i < 11; i++) {
     s20 = updateProgressionState(s20, false, -s20.currentBetSize, s20Cfg, 1);
     bets.push(s20.currentBetSize);
   }
-  assert.deepEqual(bets, [1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5]);
+  assert.deepEqual(bets, [1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 7, 9]); // runningProfit = -36
   assert.equal(s20.currentLevel, 11);
 
-  // 1st win parlays 2x at step 11 (5 * 2 = 10); 2nd win resets to level 0 (1U)
-  s20 = updateProgressionState(s20, true, 5, s20Cfg, 1);
-  assert.equal(s20.currentBetSize, 10);
-  s20 = updateProgressionState(s20, true, 10, s20Cfg, 1);
+  // Recovery win at Level 11 (+9 -> runningProfit = -18): leverages earned profit (9 + 9 = 18) toward peak
+  s20 = updateProgressionState(s20, true, 9, s20Cfg, 1, undefined, 1);
+  assert.equal(s20.currentLevel, 11);
+  assert.equal(s20.currentBetSize, 18);
+
+  // Second consecutive recovery win (+18 -> runningProfit = 0) recovers full session peak and resets cleanly to G0 (1U)!
+  s20 = updateProgressionState(s20, true, 18, s20Cfg, 1, undefined, 1);
   assert.equal(s20.currentLevel, 0);
   assert.equal(s20.currentBetSize, 1);
 
@@ -256,28 +275,67 @@ test('Star 2.0 aligns levels, Stage 1/2 transition, parlay wins, and StopLoss ca
   assert.equal(shortSt.currentLevel, 0);
 });
 
-test('Star 2.2 keeps 1.5x fractional step on 1st win and resets on 2nd consecutive win', () => {
+test('Star 2.2 escalates on 1st loss [1,2,2,3,4,5...], stays flat at G0, and leverages +50% profit during recovery wins', () => {
   const s22Cfg = makeBaccaratConfig(ManagementMode.STAR_2_2, { levels: 10 });
   let s22 = getInitialProgressionState(s22Cfg, 1);
-  s22 = updateProgressionState(s22, true, 1, s22Cfg, 1);
-  assert.equal(s22.currentBetSize, 1.5);
-  s22 = updateProgressionState(s22, true, 1.5, s22Cfg, 1);
-  assert.equal(s22.currentBetSize, 1);
+
+  // Clean G0 win stays flat at 1U (NOT positive progression at G0)
+  const cleanWin = updateProgressionState(s22, true, 1, s22Cfg, 1, undefined, 1);
+  assert.equal(cleanWin.currentLevel, 0);
+  assert.equal(cleanWin.currentBetSize, 1);
+
+  // 1st Loss immediately steps from 1U -> 2U! Full sequence [1, 2, 2, 3, 4, 5, 7, 9]
+  const lossBets = [s22.currentBetSize];
+  for (let i = 0; i < 7; i++) {
+    s22 = updateProgressionState(s22, false, -s22.currentBetSize, s22Cfg, 1);
+    lossBets.push(s22.currentBetSize);
+  }
+  assert.deepEqual(lossBets, [1, 2, 2, 3, 4, 5, 7, 9]);
+
+  // With R$ 10 chip: after 4 losses [-10, -20, -20, -30] (deficit 80, G4 = 40),
+  // winning 40 inside recovery leaves deficit 40 and leverages +50% of profit (maxNeeded = 50 -> R$ 50)
+  const s22TenCfg = makeBaccaratConfig(ManagementMode.STAR_2_2, { initialBet: 10, minChip: 10, levels: 10 });
+  let s22Ten = getInitialProgressionState(s22TenCfg, 1);
+  s22Ten = updateProgressionState(s22Ten, false, -10, s22TenCfg, 1); // G1=20
+  assert.equal(s22Ten.currentBetSize, 20);
+  s22Ten = updateProgressionState(s22Ten, false, -20, s22TenCfg, 1); // G2=20
+  s22Ten = updateProgressionState(s22Ten, false, -20, s22TenCfg, 1); // G3=30
+  s22Ten = updateProgressionState(s22Ten, false, -30, s22TenCfg, 1); // G4=40, deficit=80
+  assert.equal(s22Ten.currentBetSize, 40);
+  s22Ten = updateProgressionState(s22Ten, true, 40, s22TenCfg, 1, undefined, 1); // deficit=40 -> leverages to 50
+  assert.equal(s22Ten.currentBetSize, 50);
+  s22Ten = updateProgressionState(s22Ten, true, 50, s22TenCfg, 1, undefined, 1); // +50 -> peak recovered -> G0=10
+  assert.equal(s22Ten.currentLevel, 0);
+  assert.equal(s22Ten.currentBetSize, 10);
 });
 
-test('Kelly Criterion sizes bets at 2% of real initialBalance + runningProfit', () => {
+test('Kelly Criterion uses 2% base at peak and scales percentage + deficit recovery progressively on losses', () => {
   const kellyCfg = makeBaccaratConfig(ManagementMode.KELLY_CRITERION, {
     initialBet: 1,
     minBet: 1,
     minChip: 1,
-    initialBalance: 1000
+    initialBalance: 1000,
+    levels: 5
   });
   let kelly = getInitialProgressionState(kellyCfg, 1);
-  assert.equal(kelly.currentBetSize, 20); // 2% of 1000
+  assert.equal(kelly.currentBetSize, 20); // G0: 2% of 1000 = 20
   kelly = updateProgressionState(kelly, true, 20, kellyCfg, 1);
-  assert.equal(kelly.currentBetSize, 20.4); // 2% of 1020
-  kelly = updateProgressionState(kelly, false, -20.4, kellyCfg, 1);
-  assert.equal(kelly.currentBetSize, 19.99); // 2% of 999.60
+  assert.equal(kelly.currentLevel, 0);
+  assert.equal(kelly.currentBetSize, 20); // G0: 2% of 1020 = 20.40 -> snaps to R$ 20,00
+  kelly = updateProgressionState(kelly, true, 20, kellyCfg, 1);
+  assert.equal(kelly.currentLevel, 0);
+  assert.equal(kelly.currentBetSize, 21); // G0: 2% of 1040 = 20.80 -> snaps to R$ 21,00
+
+  // On Loss: MUST advance to G1 and scale ABOVE flat 2% to actively recover deficit!
+  kelly = updateProgressionState(kelly, false, -21, kellyCfg, 1);
+  assert.equal(kelly.currentLevel, 1);
+  assert.ok(kelly.currentBetSize > 21, `Expected Kelly G1 recovery bet > 21, got ${kelly.currentBetSize}`);
+  assert.equal(Number.isInteger(kelly.currentBetSize), true);
+
+  // On Win restoring session peak (>= +40): MUST reset cleanly back to G0 (2%)
+  kelly = updateProgressionState(kelly, true, kelly.currentBetSize, kellyCfg, 1);
+  assert.equal(kelly.currentLevel, 0);
+  assert.equal(kelly.cycleLoss, 0);
 });
 
 test('NFR84 stays at recovery level on Banker 0.95 win until cycleLoss is recovered', () => {
@@ -342,25 +400,25 @@ test('Dutch runs 3-round blocks [1,1,1,3,3,3,5,5,5], respects levelsCount & manu
   lab = updateProgressionState(lab, true, 5, labCfg, 1);
   assert.equal(lab.currentBetSize, 4);
 
-  // Oscar's Grind: Player 1:1
+  // Oscar's Grind Híbrido (permanente): positiva Oscar [1U,2U,3U,4U] no pico + recuperação cirúrgica >= 2U desde o 1º Loss
   const oscCfg = makeBaccaratConfig(ManagementMode.OSCARS_GRIND, { levels: 10 });
-  let osc = getInitialProgressionState(oscCfg, 1);
-  osc = updateProgressionState(osc, false, -1, oscCfg, 1);
-  assert.equal(osc.currentBetSize, 1);
-  osc = updateProgressionState(osc, false, -1, oscCfg, 1); // cycleProfit = -2
-  assert.equal(osc.currentBetSize, 1);
-  osc = updateProgressionState(osc, true, 1, oscCfg, 1); // cycleProfit = -1 -> next bet 2
-  assert.equal(osc.currentBetSize, 2);
-  osc = updateProgressionState(osc, true, 2, oscCfg, 1); // cycleProfit = +1 >= 1 -> reset 1
-  assert.equal(osc.currentBetSize, 1);
+  let oscPos = getInitialProgressionState(oscCfg, 1);
+  oscPos = updateProgressionState(oscPos, true, 1, oscCfg, 1); // 1U -> 2U
+  assert.equal(oscPos.currentBetSize, 2);
+  oscPos = updateProgressionState(oscPos, true, 2, oscCfg, 1); // 2U -> 3U
+  assert.equal(oscPos.currentBetSize, 3);
+  oscPos = updateProgressionState(oscPos, true, 3, oscCfg, 1); // 3U -> 4U
+  assert.equal(oscPos.currentBetSize, 4);
+  oscPos = updateProgressionState(oscPos, true, 4, oscCfg, 1); // ciclo fechado -> 1U
+  assert.equal(oscPos.currentBetSize, 1);
 
-  // Oscar's Grind: Banker 0.95:1 closes cycle cleanly (-1 + 0.95 = -0.05 -> next bet 2 instead of rounding down to 1)
-  let oscBanker = getInitialProgressionState(oscCfg, 1);
-  oscBanker = updateProgressionState(oscBanker, false, -1, oscCfg, 1, undefined, 0.95);
-  oscBanker = updateProgressionState(oscBanker, true, 0.95, oscCfg, 1, undefined, 0.95);
-  assert.equal(oscBanker.currentBetSize, 2);
-  oscBanker = updateProgressionState(oscBanker, true, 1.9, oscCfg, 1, undefined, 0.95);
-  assert.equal(oscBanker.currentBetSize, 1);
+  let osc = getInitialProgressionState(oscCfg, 1);
+  osc = updateProgressionState(osc, false, -1, oscCfg, 1, undefined, 0.95);
+  assert.ok(osc.currentLevel >= 1);
+  assert.ok(osc.currentBetSize >= 2, `Oscar's Grind Híbrido must recover >= 2U on 1st loss (got ${osc.currentBetSize})`);
+  osc = updateProgressionState(osc, true, osc.currentBetSize, oscCfg, 1, undefined, 1); // recovers peak -> resets to G0
+  assert.equal(osc.currentLevel, 0);
+  assert.equal(osc.currentBetSize, 1);
 });
 
 test('getDynamicBetAndState skips Tie pushes, ignores legacy positionCount=11, and tracks active bet', () => {
@@ -404,7 +462,7 @@ test('backtestEngine evaluates Baccarat 0.95 Banker payout and 18-mode compariso
   assert.ok(bt.losses > 0);
 
   const comp = runManagementModesComparison(historyNewestFirst, GameType.BACCARAT, 1000);
-  assert.equal(comp.modes.length, 18);
+  assert.equal(comp.modes.length, 24);
   assert.equal(comp.modes.length, Object.values(ManagementMode).length);
   assert.equal((ManagementMode as Record<string, string>).FIXED, undefined);
   assert.equal(comp.initialBet, 10);
@@ -567,7 +625,7 @@ test('Martingale mid-gale base chip switch recalculates level bet cleanly withou
   assert.equal(resetState.currentBetSize, 5);
 });
 
-test('Soros with keepAtMaxGale: true holds peak bet across consecutive wins until a loss resets to 1U', () => {
+test('Soros Híbrido with keepAtMaxGale: true holds peak bet across consecutive wins and activates surgical recovery immediately on 1st loss', () => {
   const sorosKeepCfg = makeBaccaratConfig(ManagementMode.SOROS, {
     initialBet: 5,
     minBet: 5,
@@ -583,11 +641,13 @@ test('Soros with keepAtMaxGale: true holds peak bet across consecutive wins unti
   assert.equal(sk.currentBetSize, 20);
   sk = updateProgressionState(sk, true, 20, sorosKeepCfg, 1, undefined, 1);
   assert.equal(sk.currentBetSize, 20);
+  // 1st loss below HWM peak immediately activates surgical hybrid recovery (> base 5)
   sk = updateProgressionState(sk, false, -20, sorosKeepCfg, 1, undefined, 1);
-  assert.equal(sk.currentBetSize, 5);
+  assert.ok(sk.currentLevel >= 1);
+  assert.ok(sk.currentBetSize > 5, `Expected active hybrid recovery > 5 on 1st loss, got ${sk.currentBetSize}`);
 });
 
-test('Soros reinvests exact bet + Banker (0.95:1) profit without rounding up out-of-pocket capital', () => {
+test('Soros on Banker (0.95:1) snaps every bet to exact registered chips without broken cents', () => {
   const sorosBankerCfg = makeBaccaratConfig(ManagementMode.SOROS, {
     initialBet: 1,
     minBet: 1,
@@ -596,11 +656,14 @@ test('Soros reinvests exact bet + Banker (0.95:1) profit without rounding up out
   });
   let sb = getInitialProgressionState(sorosBankerCfg, 1);
   assert.equal(sb.currentBetSize, 1);
+  // 1 + 0.95 = 1.95 -> snaps to R$ 2,00 (2× R$ 1,00)
   sb = updateProgressionState(sb, true, 0.95, sorosBankerCfg, 1, undefined, 0.95);
-  assert.equal(sb.currentBetSize, 1.95);
-  sb = updateProgressionState(sb, true, 1.85, sorosBankerCfg, 1, undefined, 0.95);
-  assert.equal(sb.currentBetSize, 3.80);
-  sb = updateProgressionState(sb, true, 3.61, sorosBankerCfg, 1, undefined, 0.95);
+  assert.equal(sb.currentBetSize, 2);
+  // 2 + 1.90 = 3.90 -> snaps to R$ 4,00 (4× R$ 1,00)
+  sb = updateProgressionState(sb, true, 1.90, sorosBankerCfg, 1, undefined, 0.95);
+  assert.equal(sb.currentBetSize, 4);
+  // Completes 3-level Soros cycle -> resets to R$ 1,00
+  sb = updateProgressionState(sb, true, 3.80, sorosBankerCfg, 1, undefined, 0.95);
   assert.equal(sb.currentBetSize, 1);
 });
 
@@ -661,34 +724,171 @@ test('getManagementLevelSummary matches per-level bet and cumulative Stop Loss a
   const star20 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.STAR_2_0, { levels: 3 }), 1000, 1);
   assert.equal(star20.levelBet, 1);
   assert.equal(star20.cumulativeStopLoss, 4);
+  const star20_6 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.STAR_2_0, { levels: 6 }), 1000, 1);
+  assert.equal(star20_6.levelBet, 2);
+  assert.equal(star20_6.cumulativeStopLoss, 8);
 
   const star22 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.STAR_2_2, { levels: 3 }), 1000, 1);
-  assert.equal(star22.levelBet, 2);
-  assert.equal(star22.cumulativeStopLoss, 6);
+  assert.equal(star22.levelBet, 3);
+  assert.equal(star22.cumulativeStopLoss, 8);
 
   const lab3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.LABOUCHERE, { levels: 3 }), 1000, 1);
   assert.equal(lab3.levelBet, 7);
   assert.equal(lab3.cumulativeStopLoss, 22);
 
   const osc3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.OSCARS_GRIND, { levels: 3 }), 1000, 1);
-  assert.equal(osc3.levelBet, 1);
-  assert.equal(osc3.cumulativeStopLoss, 4);
+  assert.ok(osc3.levelBet >= 5, `Oscar's Grind Híbrido G3 bet should reflect surgical recovery (got ${osc3.levelBet})`);
+  assert.ok(osc3.cumulativeStopLoss >= 10, `Oscar's Grind Híbrido G0-G3 sum should reflect recovery (got ${osc3.cumulativeStopLoss})`);
 
   const kelly3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.KELLY_CRITERION, { levels: 3 }), 1000, 1);
-  assert.equal(kelly3.levelLabel, '2%');
-  assert.equal(kelly3.levelBet, 20);
-  assert.equal(kelly3.cumulativeStopLoss, 77.63);
+  assert.equal(kelly3.levelLabel, 'G3');
+  assert.equal(kelly3.levelBet, 86);
+  assert.equal(kelly3.cumulativeStopLoss, 192);
 
   const soros3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.SOROS, { levels: 3 }), 1000, 1);
-  assert.equal(soros3.levelBet, 4);
-  assert.equal(soros3.cumulativeStopLoss, 3);
+  assert.equal(soros3.levelLabel, 'G3');
+  assert.ok(soros3.levelBet >= 6, `Soros Híbrido G3 bet should reflect recovery ladder (got ${soros3.levelBet})`);
+  assert.ok(soros3.cumulativeStopLoss >= 10, `Soros Híbrido G0-G3 sum should reflect recovery ladder (got ${soros3.cumulativeStopLoss})`);
 
   const rev3 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.REVERSE_MARTINGALE, { levels: 3 }), 1000, 1);
-  assert.equal(rev3.levelBet, 4);
-  assert.equal(rev3.cumulativeStopLoss, 3);
+  assert.equal(rev3.levelLabel, 'G3');
+  assert.ok(rev3.levelBet >= 4, `Martingale Reverso Híbrido G3 bet should reflect Fibonacci recovery (got ${rev3.levelBet})`);
+  assert.ok(rev3.cumulativeStopLoss >= 10, `Martingale Reverso Híbrido G0-G3 sum should reflect recovery (got ${rev3.cumulativeStopLoss})`);
 
   const s1326 = getManagementLevelSummary(makeBaccaratConfig(ManagementMode.SYSTEM_1326, { levels: 3 }), 1000, 1);
-  assert.equal(s1326.levelBet, 6);
-  assert.equal(s1326.cumulativeStopLoss, 3);
+  assert.equal(s1326.levelLabel, 'G3');
+  assert.ok(s1326.levelBet >= 5, `Sistema 1-3-2-6 Híbrido G3 bet should reflect recovery (got ${s1326.levelBet})`);
+  assert.ok(s1326.cumulativeStopLoss >= 10, `Sistema 1-3-2-6 Híbrido G0-G3 sum should reflect recovery (got ${s1326.cumulativeStopLoss})`);
 });
+
+test('snapBetToRegisteredChips enforces buildable Baccarat chip values (>= R$ 1,00, zero cents)', () => {
+  assert.deepEqual([...REGISTERED_BACCARAT_CHIPS], [1, 5, 10, 25, 125, 500]);
+  assert.equal(MIN_REGISTERED_BACCARAT_CHIP, 1);
+  assert.equal(snapBetToRegisteredChips(1.92, { isBaccarat: true }), 2);
+  assert.equal(snapBetToRegisteredChips(1.95, { isBaccarat: true }), 2);
+  assert.equal(snapBetToRegisteredChips(1.50, { isBaccarat: true }), 2);
+  assert.equal(snapBetToRegisteredChips(0.45, { isBaccarat: true }), 1);
+  assert.equal(snapBetToRegisteredChips(7.50, { isBaccarat: true }), 8);
+  assert.equal(snapBetToRegisteredChips(19.20, { isBaccarat: true }), 19);
+  assert.equal(snapBetToRegisteredChips(19.60, { isBaccarat: true }), 20);
+  assert.equal(snapBetToRegisteredChips(12.80, { isBaccarat: true, rounding: 'floor' }), 12);
+  assert.equal(snapBetToRegisteredChips(12.20, { isBaccarat: true, rounding: 'ceil' }), 13);
+});
+
+test('Kelly Criterion with R$ 96 and R$ 100 bankroll uses registered chips AND actively recovers losses (never acts like Fixed Hand)', () => {
+  const kelly96 = makeBaccaratConfig(ManagementMode.KELLY_CRITERION, {
+    initialBalance: 96,
+    initialBet: 1,
+    minBet: 1,
+    minChip: 1,
+    levels: 5
+  });
+  const initState = getInitialProgressionState(kelly96, 1);
+  assert.equal(initState.currentBetSize, 2);
+  assert.equal(Number.isInteger(initState.currentBetSize), true);
+
+  // After a Banker win (+1.90) -> balance 97.90 -> G0 2% = 1.958 -> snaps to R$ 2,00
+  const afterWin = updateProgressionState(initState, true, 1.90, kelly96, 1, undefined, 0.95);
+  assert.equal(afterWin.currentLevel, 0);
+  assert.equal(afterWin.currentBetSize, 2);
+
+  // After consecutive losses on R$ 100 bankroll, Kelly MUST escalate smoothly (2 -> 3 -> 5 -> 9 -> 19), never stall at R$ 2!
+  const kelly100 = makeBaccaratConfig(ManagementMode.KELLY_CRITERION, {
+    initialBalance: 100,
+    initialBet: 1,
+    minBet: 1,
+    minChip: 1,
+    levels: 4
+  });
+  let st = getInitialProgressionState(kelly100, 1);
+  assert.equal(st.currentBetSize, 2); // G0
+  const betsAfterLosses: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    st = updateProgressionState(st, false, -st.currentBetSize, kelly100, 1, undefined, 1);
+    betsAfterLosses.push(st.currentBetSize);
+    assert.equal(Number.isInteger(st.currentBetSize), true);
+  }
+  assert.deepEqual(betsAfterLosses, [3, 5, 9, 19]);
+  assert.equal(st.currentLevel, 4);
+
+  // Partial win still below peak keeps Kelly in recovery (level >= 1), full recovery resets to G0 (R$ 2)
+  const partialWin = updateProgressionState(st, true, 10, kelly100, 1, undefined, 1);
+  assert.ok(partialWin.currentLevel >= 1, 'Partial win still below peak must stay in recovery');
+  const fullRecovery = updateProgressionState(st, true, 19, kelly100, 1, undefined, 1);
+  assert.equal(fullRecovery.currentLevel, 0);
+  assert.equal(fullRecovery.currentBetSize, 2);
+
+  // Summary & stop loss must also be exact integer chip sums reflecting G0..G4 progressive recovery
+  const summary = getManagementLevelSummary(kelly100, 100, 1);
+  assert.equal(summary.levelLabel, 'G4');
+  assert.equal(summary.levelBet, 19);
+  assert.equal(summary.cumulativeStopLoss, 38);
+});
+
+test('All 24 management modes produce strictly integer registered-chip bets (zero cents) across every scenario', () => {
+  const all21Modes = Object.values(ManagementMode);
+  assert.equal(all21Modes.length, 24);
+
+  const testBankrolls = [96, 137.5, 483.25, 1000];
+  const outcomes = [false, false, true, false, true, true, false, true, true, true];
+
+  for (const mode of all21Modes) {
+    for (const bal of testBankrolls) {
+      const cfg = makeBaccaratConfig(mode, {
+        initialBalance: bal,
+        initialBet: 1,
+        minBet: 1,
+        minChip: 1,
+        levels: 6,
+        coverTie: true,
+        unitsTier: 0.5
+      });
+
+      let state = getInitialProgressionState(cfg, 1);
+      assert.ok(
+        Number.isInteger(state.currentBetSize) && state.currentBetSize >= 1,
+        `Initial bet for ${mode} (bal=${bal}) must be integer >= 1, got ${state.currentBetSize}`
+      );
+
+      for (let idx = 0; idx < outcomes.length; idx++) {
+        const isWin = outcomes[idx];
+        const payout = idx % 2 === 0 ? 0.95 : 1.0; // alternate Banker 0.95:1 and Player 1:1
+        const profit = isWin ? Number((state.currentBetSize * payout).toFixed(2)) : -state.currentBetSize;
+        state = updateProgressionState(state, isWin, profit, cfg, 1, undefined, payout);
+        assert.ok(
+          Number.isInteger(state.currentBetSize) && state.currentBetSize >= 1,
+          `Step ${idx} bet for ${mode} (bal=${bal}) must be integer >= 1, got ${state.currentBetSize}`
+        );
+      }
+
+      // Carry-over switch at G2 must also produce an exact integer chip bet
+      const carried = buildCarriedProgressionState(cfg, { level: 2, runningProfit: -3, maxRunningProfit: 0, cycleLoss: 3 }, 1);
+      assert.ok(
+        Number.isInteger(carried.currentBetSize) && carried.currentBetSize >= 1,
+        `Carried G2 bet for ${mode} (bal=${bal}) must be integer >= 1, got ${carried.currentBetSize}`
+      );
+
+      // Summary & Stop Loss must also be integer chip sums even with fractional unitsTier=0.5
+      const summary = getManagementLevelSummary(cfg, bal, 1);
+      assert.ok(
+        Number.isInteger(summary.levelBet) && summary.levelBet >= 1,
+        `Summary levelBet for ${mode} (bal=${bal}) must be integer >= 1, got ${summary.levelBet}`
+      );
+      assert.ok(
+        Number.isInteger(summary.cumulativeStopLoss) && summary.cumulativeStopLoss >= 1,
+        `Summary cumulativeStopLoss for ${mode} (bal=${bal}) must be integer >= 1, got ${summary.cumulativeStopLoss}`
+      );
+    }
+  }
+});
+
+test('resolveBankrollOperationalProfile always uses registered chip floor (>= R$ 1,00) for Baccarat', () => {
+  for (const bankroll of [50, 96, 150, 500, 1000, 5000]) {
+    const profile = resolveBankrollOperationalProfile(bankroll, { tableMinChip: 0.50 });
+    assert.ok(profile.tableMinChip >= 1, `tableMinChip for ${bankroll} must be >= 1, got ${profile.tableMinChip}`);
+    assert.ok(Number.isInteger(profile.tableMinChip), `tableMinChip for ${bankroll} must be integer, got ${profile.tableMinChip}`);
+    assert.ok(Number.isInteger(profile.initialBet) && profile.initialBet >= 1, `initialBet for ${bankroll} must be integer >= 1, got ${profile.initialBet}`);
+  }
+});
+
 

@@ -9,7 +9,7 @@ export interface BacktestAlert {
   winRate: number;
   gameType: GameType;
   timestamp: string;
-  type?: 'danger' | 'success' | 'signal';
+  type?: 'danger' | 'success' | 'signal' | 'info';
   message?: string;
 }
 
@@ -24,16 +24,41 @@ export const NotificationAlerts: React.FC<NotificationAlertsProps> = ({
   onDismiss,
   onClearAll
 }) => {
+  const onDismissRef = React.useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
+  // Auto-dismiss transient toasts after 6s so they never pile up and block action buttons
+  React.useEffect(() => {
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    for (const alert of alerts) {
+      const ttlMs = alert.type === 'danger' ? 12000 : 6000;
+      const timer = setTimeout(() => {
+        onDismissRef.current(alert.id);
+      }, ttlMs);
+      timers.push(timer);
+    }
+    return () => {
+      for (const timer of timers) {
+        clearTimeout(timer);
+      }
+    };
+  }, [alerts]);
+
+  const visibleAlerts = alerts.slice(0, 3);
+
   return (
     <div className="fixed bottom-5 right-5 z-55 max-w-sm w-full pointer-events-none flex flex-col gap-3">
       <AnimatePresence>
-        {alerts.map((alert) => {
+        {visibleAlerts.map((alert) => {
           const isSuccess = alert.type === 'success';
           const isSignal = alert.type === 'signal';
+          const isInfo = alert.type === 'info';
           
           let cardBgBorderClass = 'bg-[#1b0b0b]/95 border-red-500/35 shadow-[0_10px_25px_rgba(239,68,68,0.15)]';
           if (isSuccess) {
             cardBgBorderClass = 'bg-[#0b1b11]/95 border-emerald-500/35 shadow-[0_10px_25px_rgba(16,185,129,0.15)]';
+          } else if (isInfo) {
+            cardBgBorderClass = 'bg-[#101521]/95 border-sky-500/35 shadow-[0_10px_25px_rgba(56,189,248,0.15)]';
           } else if (isSignal) {
             cardBgBorderClass = 'bg-[#1b150b]/95 border-[#c6a34f]/35 shadow-[0_10px_25px_rgba(198,163,79,0.15)]';
           }
@@ -41,6 +66,8 @@ export const NotificationAlerts: React.FC<NotificationAlertsProps> = ({
           let barGradientClass = 'from-red-600 to-red-500';
           if (isSuccess) {
             barGradientClass = 'from-emerald-600 to-emerald-500';
+          } else if (isInfo) {
+            barGradientClass = 'from-sky-500 to-cyan-400';
           } else if (isSignal) {
             barGradientClass = 'from-[#c6a34f] to-[#e6c36f]';
           }
@@ -48,6 +75,8 @@ export const NotificationAlerts: React.FC<NotificationAlertsProps> = ({
           let iconContainerClass = 'bg-red-500/10 border-red-500/20 text-red-500';
           if (isSuccess) {
             iconContainerClass = 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500';
+          } else if (isInfo) {
+            iconContainerClass = 'bg-sky-500/10 border-sky-500/20 text-sky-400';
           } else if (isSignal) {
             iconContainerClass = 'bg-[#c6a34f]/10 border-[#c6a34f]/20 text-[#c6a34f]';
           }
@@ -55,6 +84,8 @@ export const NotificationAlerts: React.FC<NotificationAlertsProps> = ({
           let headerTextClass = 'text-red-400';
           if (isSuccess) {
             headerTextClass = 'text-emerald-400';
+          } else if (isInfo) {
+            headerTextClass = 'text-sky-400';
           } else if (isSignal) {
             headerTextClass = 'text-[#c6a34f]';
           }
@@ -62,6 +93,8 @@ export const NotificationAlerts: React.FC<NotificationAlertsProps> = ({
           let headerLabel = 'Alerta de Backtest';
           if (isSuccess) {
             headerLabel = 'Recuperação Ativa';
+          } else if (isInfo) {
+            headerLabel = 'IA Adaptativa';
           } else if (isSignal) {
             headerLabel = 'Gatilho Confirmado';
           }
@@ -69,6 +102,8 @@ export const NotificationAlerts: React.FC<NotificationAlertsProps> = ({
           let indicatorDotClass = 'bg-red-500/50';
           if (isSuccess) {
             indicatorDotClass = 'bg-emerald-500/50';
+          } else if (isInfo) {
+            indicatorDotClass = 'bg-sky-400/50';
           } else if (isSignal) {
             indicatorDotClass = 'bg-[#c6a34f]/50';
           }
@@ -82,12 +117,14 @@ export const NotificationAlerts: React.FC<NotificationAlertsProps> = ({
               exit={{ opacity: 0, scale: 0.8, x: 100, transition: { duration: 0.2 } }}
               className={`pointer-events-auto backdrop-blur-md border p-4 rounded-2xl flex gap-3 relative overflow-hidden ${cardBgBorderClass}`}
             >
-              {/* Urgent Warning, Success or Signal side highlight bar */}
+              {/* Urgent Warning, Success, Info or Signal side highlight bar */}
               <div className={`absolute top-0 bottom-0 left-0 w-1 bg-gradient-to-b ${barGradientClass}`} />
               
               <div className={`p-2 rounded-xl border shrink-0 h-9 w-9 flex items-center justify-center ${iconContainerClass}`}>
                 {isSuccess ? (
                   <Check size={18} className="animate-pulse" />
+                ) : isInfo ? (
+                  <History size={18} />
                 ) : isSignal ? (
                   <Sparkles size={18} className="animate-pulse" />
                 ) : (
@@ -108,7 +145,7 @@ export const NotificationAlerts: React.FC<NotificationAlertsProps> = ({
                   <p className="text-[10px] text-white/70 leading-relaxed mt-1">
                     {alert.message || `O saldo atingiu o ponto de recuperação. Aposta recomendada restaurada com sucesso!`}
                   </p>
-                ) : isSignal ? (
+                ) : isInfo || isSignal ? (
                   <p className="text-[10px] text-white/70 leading-relaxed mt-1">
                     {alert.message}
                   </p>
@@ -123,16 +160,18 @@ export const NotificationAlerts: React.FC<NotificationAlertsProps> = ({
                     {alert.gameType === GameType.ROULETTE ? 'Roleta AI' : 'Baccarat AI'}
                   </span>
                   <span className={`text-[9px] font-mono font-bold flex items-center gap-0.5 ${
-                    isSuccess ? 'text-emerald-400' : isSignal ? 'text-[#c6a34f]' : 'text-red-400'
+                    isSuccess ? 'text-emerald-400' : isInfo ? 'text-sky-400' : isSignal ? 'text-[#c6a34f]' : 'text-red-400'
                   }`}>
-                    <Sparkles size={8} /> {isSuccess ? 'Gestão: Ciclo Reiniciado' : isSignal ? 'Sinal Ativo: Entrada Forte' : 'Recomendado: Modo Conservador'}
+                    <Sparkles size={8} /> {isSuccess ? 'Gestão: Ciclo Reiniciado' : isInfo ? 'Ajuste Automático da IA' : isSignal ? 'Sinal Ativo: Entrada Forte' : 'Recomendado: Modo Conservador'}
                   </span>
                 </div>
               </div>
 
               <button
+                type="button"
+                aria-label="Fechar notificação"
                 onClick={() => onDismiss(alert.id)}
-                className="text-white/30 hover:text-white transition-colors absolute top-3 right-3 p-1 rounded-lg hover:bg-white/5"
+                className="text-white/30 hover:text-white transition-colors absolute top-3 right-3 p-1 rounded-lg hover:bg-white/5 cursor-pointer"
               >
                 <X size={14} />
               </button>

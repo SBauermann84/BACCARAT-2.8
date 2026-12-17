@@ -418,7 +418,8 @@ export const dynamicStrategyEngine = {
     minWinRateOverride?: number,
     adaptiveSensitivity?: AdaptiveSensitivity,
     minSamplesOverride?: number,
-    maxWindowOverride?: number
+    maxWindowOverride?: number,
+    smartAdaptive3to6Enabled: boolean = false
   ): {
     newStrategies: Strategy[];
     logs: AdaptiveLog[];
@@ -1000,7 +1001,10 @@ export const dynamicStrategyEngine = {
 
       const outcomesChrono = orderedChrono.map(h => normalizeBacc(h.result));
       const totalLen = outcomesChrono.length;
-      const recentCutoffIdx = Math.max(0, totalLen - 40);
+      const recentCutoffIdx = smartAdaptive3to6Enabled
+        ? Math.max(0, totalLen - 120)
+        : Math.max(0, totalLen - 40);
+      const minPatternLen = smartAdaptive3to6Enabled ? 3 : 2;
 
       interface SequenceStat {
         seq: ('P' | 'B' | 'T')[];
@@ -1009,6 +1013,9 @@ export const dynamicStrategyEngine = {
         nextP: number;
         nextB: number;
         nextT: number;
+        recentNextP: number;
+        recentNextB: number;
+        recentNextT: number;
         recentHits: number;
         lastSeenIdx: number;
         isTriggeredNow: boolean;
@@ -1016,9 +1023,12 @@ export const dynamicStrategyEngine = {
 
       const seqMap = new Map<string, SequenceStat>();
 
-      for (let len = 2; len <= 6; len++) {
+      for (let len = minPatternLen; len <= 6; len++) {
         if (totalLen <= len) continue;
         const currentTailKey = outcomesChrono.slice(-len).join('-');
+        const lenRecentCutoff = smartAdaptive3to6Enabled
+          ? Math.max(0, totalLen - (len <= 4 ? 120 : 180))
+          : recentCutoffIdx;
 
         for (let i = len; i < totalLen; i++) {
           const sliceSeq = outcomesChrono.slice(i - len, i);
@@ -1032,6 +1042,9 @@ export const dynamicStrategyEngine = {
               nextP: 0,
               nextB: 0,
               nextT: 0,
+              recentNextP: 0,
+              recentNextB: 0,
+              recentNextT: 0,
               recentHits: 0,
               lastSeenIdx: -1,
               isTriggeredNow: seqKey === currentTailKey
@@ -1040,11 +1053,19 @@ export const dynamicStrategyEngine = {
           }
 
           const nextVal = outcomesChrono[i];
-          if (nextVal === 'P') stat.nextP++;
-          else if (nextVal === 'B') stat.nextB++;
-          else stat.nextT++;
+          const isRecent = i >= lenRecentCutoff;
+          if (nextVal === 'P') {
+            stat.nextP++;
+            if (isRecent) stat.recentNextP++;
+          } else if (nextVal === 'B') {
+            stat.nextB++;
+            if (isRecent) stat.recentNextB++;
+          } else {
+            stat.nextT++;
+            if (isRecent) stat.recentNextT++;
+          }
 
-          if (i >= recentCutoffIdx) {
+          if (isRecent) {
             stat.recentHits++;
           }
           if (i > stat.lastSeenIdx) {
@@ -1065,6 +1086,11 @@ export const dynamicStrategyEngine = {
         losses: number;
         totalEntries: number;
         roi: number;
+        recentWinRate: number;
+        recentRoi: number;
+        recentEntries: number;
+        recentWins: number;
+        recentLosses: number;
         recentHits: number;
         lastSeenIdx: number;
         isTriggeredNow: boolean;
@@ -1082,17 +1108,51 @@ export const dynamicStrategyEngine = {
 
       seqMap.forEach(stat => {
         const decisivePB = stat.nextP + stat.nextB;
+        const recentDecisivePB = stat.recentNextP + stat.recentNextB;
         const minSamplesPB = stat.length <= 3
           ? sensitivityProfile.minSamplesShort
           : sensitivityProfile.minSamplesLong;
 
-        // 1. Candidato PLAYER (1:1, Tie é push) — exige assertividade E lucro positivo (ROI >= pbMinRoi)
+        // 1. Candidato PLAYER (1:1, Tie é push) — exige assertividade, ROI positivo e alinhamento com o sapato recente
         if (decisivePB >= minSamplesPB) {
           const wrP = Math.round((stat.nextP / decisivePB) * 100);
           const roiP = Number((((stat.nextP - stat.nextB) / decisivePB) * 100).toFixed(1));
-          if (wrP >= pbMinWinRate && roiP >= pbMinRoi) {
-            const recencyBonus = stat.isTriggeredNow ? 18 : Math.max(0, 12 - Math.floor((totalLen - stat.lastSeenIdx) / 4));
-            const score = (wrP * 1.15) + Math.min(35, Math.max(0, roiP) * 0.28) + Math.min(18, decisivePB * 2.5) + (stat.recentHits * 2) + recencyBonus + (stat.length * 1.2);
+          const recentWrP = recentDecisivePB > 0 ? Number(((stat.recentNextP / recentDecisivePB) * 100).toFixed(1)) : wrP;
+          const recentRoiP = recentDecisivePB > 0
+            ? Number((((stat.recentNextP - stat.recentNextB) / recentDecisivePB) * 100).toFixed(1))
+            : roiP;
+          const coldRecentlyP = recentDecisivePB >= 4 && recentWrP < 42;
+          const fullPassP = wrP >= pbMinWinRate && roiP >= pbMinRoi && !coldRecentlyP;
+          const smartRecentPassP = smartAdaptive3to6Enabled &&
+            !coldRecentlyP &&
+            recentDecisivePB >= 3 &&
+            recentWrP >= Math.max(58, Math.min(pbMinWinRate, 62)) &&
+            recentRoiP >= 4 &&
+            wrP >= 46;
+
+          if (fullPassP || smartRecentPassP) {
+            // Empirical Bayes shrinkage (prior 2.5W/2.5L = 50%) evita ruído de amostras minúsculas (ex: 2W/0L)
+            const bayesWrP = ((stat.nextP + 2.5) / (decisivePB + 5)) * 100;
+            const recentBayesWrP = recentDecisivePB > 0
+              ? ((stat.recentNextP + 2) / (recentDecisivePB + 4)) * 100
+              : bayesWrP;
+            const recentMomentumBonus = recentDecisivePB >= 2
+              ? Math.max(-14, Math.min(20, (recentWrP - 52) * 0.5))
+              : 0;
+            const recencyBonus = stat.isTriggeredNow ? 16 : Math.max(0, 10 - Math.floor((totalLen - stat.lastSeenIdx) / 4));
+            // In Smart 3R-6R mode, remove length bias favoring 5R/6R and blend recent-shoe + overall Bayes strength
+            const score = smartAdaptive3to6Enabled
+              ? ((recentBayesWrP * 0.65 + bayesWrP * 0.35) * 1.25) +
+                Math.min(26, Math.max(0, recentRoiP) * 0.3) +
+                Math.min(18, Math.sqrt(decisivePB) * 3.2) +
+                recentMomentumBonus +
+                recencyBonus
+              : (bayesWrP * 1.25) +
+                Math.min(30, Math.max(0, roiP) * 0.28) +
+                Math.min(22, Math.sqrt(decisivePB) * 4.5) +
+                recentMomentumBonus +
+                recencyBonus +
+                (stat.length * 1.1);
             playerCandidates.push({
               id: `adaptive-baccarat-p-${stat.seqKey.toLowerCase()}`,
               target: 'PLAYER',
@@ -1104,6 +1164,11 @@ export const dynamicStrategyEngine = {
               losses: stat.nextB,
               totalEntries: decisivePB,
               roi: roiP,
+              recentWinRate: recentWrP,
+              recentRoi: recentRoiP,
+              recentEntries: recentDecisivePB,
+              recentWins: stat.recentNextP,
+              recentLosses: stat.recentNextB,
               recentHits: stat.recentHits,
               lastSeenIdx: stat.lastSeenIdx,
               isTriggeredNow: stat.isTriggeredNow,
@@ -1112,13 +1177,44 @@ export const dynamicStrategyEngine = {
           }
         }
 
-        // 2. Candidato BANKER (0.95:1, Tie é push) — exige assertividade E lucro líquido positivo após comissão (ROI >= pbMinRoi)
+        // 2. Candidato BANKER (0.95:1, Tie é push) — exige assertividade, ROI líquido positivo e alinhamento recente
         if (decisivePB >= minSamplesPB) {
           const wrB = Math.round((stat.nextB / decisivePB) * 100);
           const roiB = Number((((stat.nextB * 0.95 - stat.nextP) / decisivePB) * 100).toFixed(1));
-          if (wrB >= pbMinWinRate && roiB >= pbMinRoi) {
-            const recencyBonus = stat.isTriggeredNow ? 18 : Math.max(0, 12 - Math.floor((totalLen - stat.lastSeenIdx) / 4));
-            const score = (wrB * 1.15) + Math.min(35, Math.max(0, roiB) * 0.28) + Math.min(18, decisivePB * 2.5) + (stat.recentHits * 2) + recencyBonus + (stat.length * 1.2);
+          const recentWrB = recentDecisivePB > 0 ? Number(((stat.recentNextB / recentDecisivePB) * 100).toFixed(1)) : wrB;
+          const recentRoiB = recentDecisivePB > 0
+            ? Number((((stat.recentNextB * 0.95 - stat.recentNextP) / recentDecisivePB) * 100).toFixed(1))
+            : roiB;
+          const coldRecentlyB = recentDecisivePB >= 4 && recentWrB < 42;
+          const fullPassB = wrB >= pbMinWinRate && roiB >= pbMinRoi && !coldRecentlyB;
+          const smartRecentPassB = smartAdaptive3to6Enabled &&
+            !coldRecentlyB &&
+            recentDecisivePB >= 3 &&
+            recentWrB >= Math.max(58, Math.min(pbMinWinRate, 62)) &&
+            recentRoiB >= 4 &&
+            wrB >= 46;
+
+          if (fullPassB || smartRecentPassB) {
+            const bayesWrB = ((stat.nextB + 2.5) / (decisivePB + 5)) * 100;
+            const recentBayesWrB = recentDecisivePB > 0
+              ? ((stat.recentNextB + 2) / (recentDecisivePB + 4)) * 100
+              : bayesWrB;
+            const recentMomentumBonus = recentDecisivePB >= 2
+              ? Math.max(-14, Math.min(20, (recentWrB - 52) * 0.5))
+              : 0;
+            const recencyBonus = stat.isTriggeredNow ? 16 : Math.max(0, 10 - Math.floor((totalLen - stat.lastSeenIdx) / 4));
+            const score = smartAdaptive3to6Enabled
+              ? ((recentBayesWrB * 0.65 + bayesWrB * 0.35) * 1.25) +
+                Math.min(26, Math.max(0, recentRoiB) * 0.3) +
+                Math.min(18, Math.sqrt(decisivePB) * 3.2) +
+                recentMomentumBonus +
+                recencyBonus
+              : (bayesWrB * 1.25) +
+                Math.min(30, Math.max(0, roiB) * 0.28) +
+                Math.min(22, Math.sqrt(decisivePB) * 4.5) +
+                recentMomentumBonus +
+                recencyBonus +
+                (stat.length * 1.1);
             bankerCandidates.push({
               id: `adaptive-baccarat-b-${stat.seqKey.toLowerCase()}`,
               target: 'BANKER',
@@ -1130,6 +1226,11 @@ export const dynamicStrategyEngine = {
               losses: stat.nextP,
               totalEntries: decisivePB,
               roi: roiB,
+              recentWinRate: recentWrB,
+              recentRoi: recentRoiB,
+              recentEntries: recentDecisivePB,
+              recentWins: stat.recentNextB,
+              recentLosses: stat.recentNextP,
               recentHits: stat.recentHits,
               lastSeenIdx: stat.lastSeenIdx,
               isTriggeredNow: stat.isTriggeredNow,
@@ -1140,13 +1241,20 @@ export const dynamicStrategyEngine = {
 
         // 3. Candidato TIE / TIER (8:1, Player/Banker são perdas) — exige assertividade E ROI elevado
         const totalAll = stat.nextP + stat.nextB + stat.nextT;
+        const recentAll = stat.recentNextP + stat.recentNextB + stat.recentNextT;
         if (totalAll >= sensitivityProfile.minSamplesLong && stat.nextT >= sensitivityProfile.minTieHits) {
           const wrT = Math.round((stat.nextT / totalAll) * 100);
           const lossesT = stat.nextP + stat.nextB;
           const roiT = Number((((stat.nextT * 8 - lossesT) / totalAll) * 100).toFixed(1));
+          const recentLossesT = stat.recentNextP + stat.recentNextB;
+          const recentWrT = recentAll > 0 ? Number(((stat.recentNextT / recentAll) * 100).toFixed(1)) : wrT;
+          const recentRoiT = recentAll > 0
+            ? Number((((stat.recentNextT * 8 - recentLossesT) / recentAll) * 100).toFixed(1))
+            : roiT;
           if (wrT >= tieMinThreshold && roiT >= tieMinRoi) {
-            const recencyBonus = stat.isTriggeredNow ? 22 : Math.max(0, 14 - Math.floor((totalLen - stat.lastSeenIdx) / 5));
-            const score = (wrT * 1.6) + Math.min(25, stat.nextT * 6) + Math.min(40, Math.max(0, roiT) * 0.08) + (stat.recentHits * 2.5) + recencyBonus + (stat.length * 1.5);
+            const bayesWrT = ((stat.nextT + 0.5) / (totalAll + 5)) * 100;
+            const recencyBonus = stat.isTriggeredNow ? 20 : Math.max(0, 12 - Math.floor((totalLen - stat.lastSeenIdx) / 5));
+            const score = (bayesWrT * 1.7) + Math.min(25, stat.nextT * 5.5) + Math.min(35, Math.max(0, roiT) * 0.08) + (stat.recentNextT * 6) + recencyBonus + (smartAdaptive3to6Enabled ? 0 : stat.length * 1.4);
             tieCandidates.push({
               id: `adaptive-baccarat-t-${stat.seqKey.toLowerCase()}`,
               target: 'TIE',
@@ -1158,6 +1266,11 @@ export const dynamicStrategyEngine = {
               losses: lossesT,
               totalEntries: totalAll,
               roi: roiT,
+              recentWinRate: recentWrT,
+              recentRoi: recentRoiT,
+              recentEntries: recentAll,
+              recentWins: stat.recentNextT,
+              recentLosses: recentLossesT,
               recentHits: stat.recentHits,
               lastSeenIdx: stat.lastSeenIdx,
               isTriggeredNow: stat.isTriggeredNow,
@@ -1175,9 +1288,61 @@ export const dynamicStrategyEngine = {
           return b.totalEntries - a.totalEntries;
         });
 
+      // Balanced 3R-6R quota selector: guarantees dedicated slots for 3R, 4R, 5R, and 6R
+      // before filling any remaining capacity by top score so 5R/6R never crowd out 3R/4R.
+      const selectWithBalancedLengthQuotas = (list: CandidatePattern[], maxCount: number): CandidatePattern[] => {
+        const sorted = sortCandidates([...list]);
+        if (!smartAdaptive3to6Enabled || maxCount <= 0) {
+          return sorted.slice(0, maxCount);
+        }
+
+        const lengths: Array<3 | 4 | 5 | 6> = [3, 4, 5, 6];
+        const byLen = new Map<number, CandidatePattern[]>();
+        for (const l of lengths) byLen.set(l, []);
+        for (const item of sorted) {
+          const bucket = byLen.get(item.length);
+          if (bucket) bucket.push(item);
+        }
+
+        const picked: CandidatePattern[] = [];
+        const pickedIds = new Set<string>();
+        const perLengthFloor = Math.max(1, Math.floor(maxCount / 4));
+
+        // Pass 1: round-robin balanced slots across 3R, 4R, 5R, 6R (3R & 4R first!)
+        for (let round = 0; round < perLengthFloor && picked.length < maxCount; round++) {
+          for (const l of lengths) {
+            if (picked.length >= maxCount) break;
+            const bucket = byLen.get(l)!;
+            const cand = bucket[round];
+            if (cand && !pickedIds.has(cand.id)) {
+              picked.push(cand);
+              pickedIds.add(cand.id);
+            }
+          }
+        }
+
+        // Pass 2: fill any remaining slots by overall score
+        for (const cand of sorted) {
+          if (picked.length >= maxCount) break;
+          if (!pickedIds.has(cand.id)) {
+            picked.push(cand);
+            pickedIds.add(cand.id);
+          }
+        }
+
+        return picked;
+      };
+
+      const effectiveMaxPlayer = smartAdaptive3to6Enabled
+        ? Math.max(sensitivityProfile.maxPlayer, 8)
+        : sensitivityProfile.maxPlayer;
+      const effectiveMaxBanker = smartAdaptive3to6Enabled
+        ? Math.max(sensitivityProfile.maxBanker, 8)
+        : sensitivityProfile.maxBanker;
+
       const selectedCandidates: CandidatePattern[] = [
-        ...sortCandidates(playerCandidates).slice(0, sensitivityProfile.maxPlayer),
-        ...sortCandidates(bankerCandidates).slice(0, sensitivityProfile.maxBanker),
+        ...selectWithBalancedLengthQuotas(playerCandidates, effectiveMaxPlayer),
+        ...selectWithBalancedLengthQuotas(bankerCandidates, effectiveMaxBanker),
         ...sortCandidates(tieCandidates).slice(0, sensitivityProfile.maxTie)
       ];
 
@@ -1198,6 +1363,11 @@ export const dynamicStrategyEngine = {
           wins: cand.wins,
           losses: cand.losses,
           roi: cand.roi,
+          recentWinRate: cand.recentWinRate,
+          recentRoi: cand.recentRoi,
+          recentEntries: cand.recentEntries,
+          recentWins: cand.recentWins,
+          recentLosses: cand.recentLosses,
           maxDrawdown: Number((cand.losses * 1.2).toFixed(1))
         };
 

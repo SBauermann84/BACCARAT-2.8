@@ -1,9 +1,16 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { safeStorage, createCoalescedStorage } from '../utils/safeStorage';
-import { GameType, GameResult, Bankroll, Session, Strategy, ManagementMode, ManagementConfig, RiskProfile, AdaptiveSensitivity } from '../types';
+import { GameType, GameResult, Bankroll, Session, Strategy, ManagementMode, ManagementConfig, RiskProfile, AdaptiveSensitivity, EvolvedManagementDNA, EvolvedManagementMode, ManagementEvolutionLog } from '../types';
 import { dailyStatsService, DailyStatsRecord } from '../services/dailyStatsService';
-import { calculateCumulativeGaleLoss, calculateMaxLevelsForBankrollShare, clampManagementLevels } from '../engines/progressionEngine';
+import {
+  calculateCumulativeGaleLoss,
+  calculateMaxLevelsForBankrollShare,
+  clampManagementLevels,
+  getDynamicBetAndState,
+  safeRoundMoney,
+  snapBetToRegisteredChips
+} from '../engines/progressionEngine';
 import { 
   getInitialMinedBaccaratStrategies, 
   mineBaccaratPatterns, 
@@ -20,7 +27,8 @@ function syncBaccaratMinedAndAdaptiveStrategies(
   deletedIds: string[] = [],
   adaptiveSensitivity: AdaptiveSensitivity = 'auto',
   isBulkImport: boolean = false,
-  minSamples: number = 1
+  minSamples: number = 1,
+  smartAdaptive3to6Enabled: boolean = true
 ): Strategy[] {
   const windowLimit = isBulkImport ? 1000 : 300;
   const evalSteps = isBulkImport ? 250 : 60;
@@ -40,7 +48,9 @@ function syncBaccaratMinedAndAdaptiveStrategies(
       managementConfig,
       minWinRate,
       adaptiveSensitivity,
-      minSamples
+      minSamples,
+      undefined,
+      smartAdaptive3to6Enabled
     );
     const generatedMap = new Map<string, Strategy>(
       adaptiveRes.newStrategies
@@ -249,7 +259,14 @@ interface AppState {
     adaptiveSensitivity?: AdaptiveSensitivity;
     autoEvolutionEnabled?: boolean;
     autoBestManagementMode?: boolean;
+    smartAdaptive3to6Enabled?: boolean;
+    autoManagementEvolutionEnabled?: boolean;
+    hybridPositiveModesEnabled?: boolean;
   };
+  evolvedManagementModes: EvolvedManagementMode[];
+  managementEvolutionLogs: ManagementEvolutionLog[];
+  setEvolvedManagementModes: (modes: EvolvedManagementMode[], logs?: ManagementEvolutionLog[]) => void;
+  deleteEvolvedManagementMode: (id: string) => void;
   rankedBestManagement: {
     mode: ManagementMode;
     label: string;
@@ -259,6 +276,23 @@ interface AppState {
     winRate10: number;
     sourceLabel: string;
     historyCount: number;
+    evolvedModeId?: string;
+    evolvedModeName?: string;
+    evolvedManagementDna?: EvolvedManagementDNA;
+    topModes?: Array<{
+      mode: ManagementMode;
+      label: string;
+      score: number;
+      avgProfit?: number;
+      recentAvgProfit?: number;
+      recentScore?: number;
+      positiveRate?: number;
+      stopLossRate?: number;
+      winRate10?: number;
+      evolvedModeId?: string;
+      evolvedModeName?: string;
+      evolvedManagementDna?: EvolvedManagementDNA;
+    }>;
   } | null;
   setRankedBestManagement: (ranked: AppState['rankedBestManagement']) => void;
   
@@ -331,7 +365,8 @@ const defaultBaccaratManagement: ManagementConfig = {
   maxBet: 999999999,
   minChip: 1.00,
   unitsTier: 1.0,
-  initialBalance: 1000
+  initialBalance: 1000,
+  hybridPositiveEnabled: true
 };
 
 const defaultComputedStopLoss = calculateCumulativeGaleLoss(defaultBaccaratManagement, 1000, 1);
@@ -448,7 +483,41 @@ export const useAppStore = create<AppState>()(
         adaptiveSensitivity: 'auto',
         autoEvolutionEnabled: true,
         autoBestManagementMode: false,
+        smartAdaptive3to6Enabled: true,
+        autoManagementEvolutionEnabled: true,
+        hybridPositiveModesEnabled: true,
       },
+      evolvedManagementModes: [],
+      managementEvolutionLogs: [],
+      setEvolvedManagementModes: (modes, logs) => set((state) => ({
+        evolvedManagementModes: Array.isArray(modes) ? modes : state.evolvedManagementModes,
+        managementEvolutionLogs: Array.isArray(logs) && logs.length > 0
+          ? [...logs, ...(state.managementEvolutionLogs || [])].slice(0, 25)
+          : state.managementEvolutionLogs
+      })),
+      deleteEvolvedManagementMode: (id) => set((state) => {
+        const nextModes = (state.evolvedManagementModes || []).filter((m) => m.id !== id);
+        const clearDnaIfActive = (br: typeof defaultBankrollBaccarat) =>
+          br?.management?.evolvedModeId === id
+            ? {
+                ...br,
+                management: {
+                  ...br.management,
+                  evolvedModeId: undefined,
+                  evolvedModeName: undefined,
+                  evolvedManagementDna: undefined
+                }
+              }
+            : br;
+        const nextBankrollBaccarat = clearDnaIfActive(state.bankrollBaccarat);
+        const nextSimBankrollBaccarat = clearDnaIfActive(state.simulationBankrollBaccarat);
+        return {
+          evolvedManagementModes: nextModes,
+          bankrollBaccarat: nextBankrollBaccarat,
+          simulationBankrollBaccarat: nextSimBankrollBaccarat,
+          bankroll: state.isSimulationMode ? nextSimBankrollBaccarat : nextBankrollBaccarat
+        };
+      }),
       rankedBestManagement: null,
       setRankedBestManagement: (ranked) => set({ rankedBestManagement: ranked }),
 
@@ -521,7 +590,8 @@ export const useAppStore = create<AppState>()(
             initialBalance: currentSim.initialBalance,
             stopLoss: stopLossToUse,
             cycleResetAfterRoundId: undefined,
-            cycleResetTimestamp: undefined
+            cycleResetTimestamp: undefined,
+            progressionCarryOver: undefined
           }
         };
 
@@ -614,21 +684,93 @@ export const useAppStore = create<AppState>()(
       
       removeLastResult: () => {
         const state = get();
+        const sanitizeBankrollAfterRemoval = (
+          currBankroll: typeof defaultBankrollBaccarat,
+          removedRound: GameResult | undefined,
+          remainingHistory: GameResult[]
+        ) => {
+          const subProfit = removedRound ? (removedRound.profit || 0) : 0;
+          const nextBalance = Number((currBankroll.balance - subProfit).toFixed(2));
+          const nextProfit = remainingHistory.length === 0
+            ? 0
+            : Number(((currBankroll.profit || 0) - subProfit).toFixed(2));
+          const mgmt = currBankroll.management;
+          if (!mgmt) {
+            return {
+              ...currBankroll,
+              balance: nextBalance,
+              profit: nextProfit,
+              ...(remainingHistory.length === 0 ? { drawdown: 0 } : {})
+            };
+          }
+
+          let nextMgmt = mgmt;
+          const remainingIds = new Set(remainingHistory.map((h) => h.id));
+          const removedTs = Number(removedRound?.timestamp || 0);
+
+          if (remainingHistory.length === 0) {
+            nextMgmt = {
+              ...mgmt,
+              progressionCarryOver: undefined,
+              cycleResetAfterRoundId: undefined,
+              cycleResetTimestamp: undefined,
+              oscarCycleResetTimestamps: undefined
+            };
+          } else {
+            const carry = mgmt.progressionCarryOver;
+            const carryOrphaned = Boolean(
+              carry &&
+              (
+                (carry.afterRoundId && !remainingIds.has(carry.afterRoundId)) ||
+                (!carry.afterRoundId && removedTs > 0 && Number(carry.afterTimestamp || 0) >= removedTs)
+              )
+            );
+            const resetOrphaned = Boolean(
+              (mgmt.cycleResetAfterRoundId && !remainingIds.has(mgmt.cycleResetAfterRoundId)) ||
+              (!mgmt.cycleResetAfterRoundId && removedTs > 0 && Number(mgmt.cycleResetTimestamp || 0) >= removedTs)
+            );
+            const nextOscarResets = Array.isArray(mgmt.oscarCycleResetTimestamps) && removedTs > 0
+              ? mgmt.oscarCycleResetTimestamps.filter((ts) => Number(ts) < removedTs)
+              : mgmt.oscarCycleResetTimestamps;
+            const oscarChanged =
+              Array.isArray(mgmt.oscarCycleResetTimestamps) &&
+              Array.isArray(nextOscarResets) &&
+              nextOscarResets.length !== mgmt.oscarCycleResetTimestamps.length;
+
+            if (carryOrphaned || resetOrphaned || oscarChanged) {
+              nextMgmt = {
+                ...mgmt,
+                ...(carryOrphaned ? { progressionCarryOver: undefined } : {}),
+                ...(resetOrphaned ? { cycleResetAfterRoundId: undefined, cycleResetTimestamp: undefined } : {}),
+                ...(oscarChanged ? { oscarCycleResetTimestamps: nextOscarResets && nextOscarResets.length > 0 ? nextOscarResets : undefined } : {})
+              };
+            }
+          }
+
+          return {
+            ...currBankroll,
+            balance: nextBalance,
+            profit: nextProfit,
+            ...(remainingHistory.length === 0 ? { drawdown: 0 } : {}),
+            management: nextMgmt
+          };
+        };
 
         if (state.isSimulationMode) {
           const simHistKey = 'simulationHistoryBaccarat';
           const simBankrollKey = 'simulationBankrollBaccarat';
           const simList = state[simHistKey] || [];
-          const lastRes = simList[0];
-          const subProfit = lastRes ? (lastRes.profit || 0) : 0;
           const currentSimBankroll = state[simBankrollKey] || defaultBankrollBaccarat;
-
-          const newSimBankroll = {
-            ...currentSimBankroll,
-            balance: currentSimBankroll.balance - subProfit,
-            profit: (currentSimBankroll.profit || 0) - subProfit
-          };
+          if (simList.length === 0) {
+            if (currentSimBankroll.management?.progressionCarryOver || currentSimBankroll.management?.cycleResetAfterRoundId) {
+              const cleaned = sanitizeBankrollAfterRemoval(currentSimBankroll, undefined, []);
+              set({ [simBankrollKey]: cleaned, bankroll: cleaned });
+            }
+            return;
+          }
+          const lastRes = simList[0];
           const newSimList = simList.slice(1);
+          const newSimBankroll = sanitizeBankrollAfterRemoval(currentSimBankroll, lastRes, newSimList);
 
           set({
             [simHistKey]: newSimList,
@@ -643,24 +785,22 @@ export const useAppStore = create<AppState>()(
         const historyKey = 'historyBaccarat';
         const backtestKey = 'backtestHistoryBaccarat';
         const currentHistory = state[historyKey] || [];
+        const currentBankrollKey = 'bankrollBaccarat';
+        const currentBankroll = state[currentBankrollKey] || defaultBankrollBaccarat;
 
-        // If Mesa Baccarat has no rounds in the current session, do not touch accumulated 18 Modos IA history
+        // If Mesa Baccarat has no rounds in the current session, clear any orphaned progression state without touching 18 Modos IA history
         if (currentHistory.length === 0) {
+          if (currentBankroll.management?.progressionCarryOver || currentBankroll.management?.cycleResetAfterRoundId) {
+            const cleaned = sanitizeBankrollAfterRemoval(currentBankroll, undefined, []);
+            set({ [currentBankrollKey]: cleaned, bankroll: cleaned });
+          }
           return;
         }
         
         const lastResult = currentHistory[0];
-        const profitToSubtract = lastResult ? (lastResult.profit || 0) : 0;
-        
-        const currentBankrollKey = 'bankrollBaccarat';
-        const currentBankroll = state[currentBankrollKey] || defaultBankrollBaccarat;
-
-        const newBankroll = {
-          ...currentBankroll,
-          balance: Number((currentBankroll.balance - profitToSubtract).toFixed(2))
-        };
-
         const newHistoryList = currentHistory.slice(1);
+        const newBankroll = sanitizeBankrollAfterRemoval(currentBankroll, lastResult, newHistoryList);
+
         const currentBacktestList = state[backtestKey] || [];
         const lastOutcomeChar = normalizeBaccaratChar(lastResult.result);
 
@@ -731,10 +871,30 @@ export const useAppStore = create<AppState>()(
               ...currentHistory.slice(matchIdx + 1)
             ];
             const currentBankroll = state.bankrollBaccarat || defaultBankrollBaccarat;
-            const newBankroll = profitToSubtract !== 0
+            const remainingIds = new Set(newHistoryList.map((h) => h.id));
+            const currMgmt = currentBankroll.management;
+            const shouldClearCarry = Boolean(
+              currMgmt?.progressionCarryOver &&
+              (newHistoryList.length === 0 || (currMgmt.progressionCarryOver.afterRoundId && !remainingIds.has(currMgmt.progressionCarryOver.afterRoundId)))
+            );
+            const shouldClearReset = Boolean(
+              currMgmt?.cycleResetAfterRoundId &&
+              (newHistoryList.length === 0 || !remainingIds.has(currMgmt.cycleResetAfterRoundId))
+            );
+            const newBankroll = (profitToSubtract !== 0 || newHistoryList.length === 0 || shouldClearCarry || shouldClearReset)
               ? {
                   ...currentBankroll,
-                  balance: Number((currentBankroll.balance - profitToSubtract).toFixed(2))
+                  balance: Number((currentBankroll.balance - profitToSubtract).toFixed(2)),
+                  profit: newHistoryList.length === 0 ? 0 : Number(((currentBankroll.profit || 0) - profitToSubtract).toFixed(2)),
+                  ...(newHistoryList.length === 0 ? { drawdown: 0 } : {}),
+                  management: currMgmt
+                    ? {
+                        ...currMgmt,
+                        ...(shouldClearCarry || newHistoryList.length === 0 ? { progressionCarryOver: undefined } : {}),
+                        ...(shouldClearReset || newHistoryList.length === 0 ? { cycleResetAfterRoundId: undefined, cycleResetTimestamp: undefined } : {}),
+                        ...(newHistoryList.length === 0 ? { oscarCycleResetTimestamps: undefined } : {})
+                      }
+                    : currMgmt
                 }
               : currentBankroll;
             historyUpdate = {
@@ -771,8 +931,27 @@ export const useAppStore = create<AppState>()(
           const simBankrollKey = 'simulationBankrollBaccarat';
           const currentSim = state[simBankrollKey] || defaultBankrollBaccarat;
 
-          const autoStopLoss = currentSim.management
-            ? calculateCumulativeGaleLoss(currentSim.management, currentSim.initialBalance, 1)
+          const preservedSimBalance = safeRoundMoney(
+            Math.max(0, Number.isFinite(Number(currentSim.balance)) ? Number(currentSim.balance) : Number(currentSim.initialBalance || 100))
+          );
+          const simRefBalance = preservedSimBalance > 0 ? preservedSimBalance : (currentSim.initialBalance || 100);
+          const simAutoLevels = currentSim.management
+            ? calculateMaxLevelsForBankrollShare(currentSim.management, simRefBalance, 0.5, 1)
+            : (currentSim.management?.levels ?? 3);
+          const simNextMgmt = currentSim.management
+            ? {
+                ...currentSim.management,
+                levels: simAutoLevels,
+                initialBalance: preservedSimBalance,
+                oscarCycleResetTimestamps: undefined,
+                cycleResetAfterRoundId: undefined,
+                cycleResetTimestamp: undefined,
+                progressionCarryOver: undefined
+              }
+            : currentSim.management;
+
+          const autoStopLoss = simNextMgmt
+            ? calculateCumulativeGaleLoss(simNextMgmt, simRefBalance, 1)
             : (currentSim.stopLoss || 2047);
 
           const stopLossToUse = currentSim.isCustomStopLoss && currentSim.stopLoss
@@ -781,17 +960,14 @@ export const useAppStore = create<AppState>()(
 
           const updatedSim = {
             ...currentSim,
-            balance: currentSim.initialBalance,
+            initialBalance: preservedSimBalance,
+            balance: preservedSimBalance,
             profit: 0,
             drawdown: 0,
             stopLoss: stopLossToUse,
             management: {
-              ...currentSim.management,
-              initialBalance: currentSim.initialBalance,
-              stopLoss: stopLossToUse,
-              oscarCycleResetTimestamps: undefined,
-              cycleResetAfterRoundId: undefined,
-              cycleResetTimestamp: undefined
+              ...simNextMgmt,
+              stopLoss: stopLossToUse
             }
           };
 
@@ -853,8 +1029,27 @@ export const useAppStore = create<AppState>()(
           });
         }
 
-        const autoStopLoss = currentBankroll.management
-          ? calculateCumulativeGaleLoss(currentBankroll.management, currentBankroll.initialBalance, 1)
+        const preservedBalance = safeRoundMoney(
+          Math.max(0, Number.isFinite(Number(currentBankroll.balance)) ? Number(currentBankroll.balance) : Number(currentBankroll.initialBalance || 100))
+        );
+        const refBalance = preservedBalance > 0 ? preservedBalance : (currentBankroll.initialBalance || 100);
+        const nextAutoLevels = currentBankroll.management
+          ? calculateMaxLevelsForBankrollShare(currentBankroll.management, refBalance, 0.5, 1)
+          : (currentBankroll.management?.levels ?? 3);
+        const nextMgmt = currentBankroll.management
+          ? {
+              ...currentBankroll.management,
+              levels: nextAutoLevels,
+              initialBalance: preservedBalance,
+              oscarCycleResetTimestamps: undefined,
+              cycleResetAfterRoundId: undefined,
+              cycleResetTimestamp: undefined,
+              progressionCarryOver: undefined
+            }
+          : currentBankroll.management;
+
+        const autoStopLoss = nextMgmt
+          ? calculateCumulativeGaleLoss(nextMgmt, refBalance, 1)
           : (currentBankroll.stopLoss || 2047);
 
         const stopLossToUse = currentBankroll.isCustomStopLoss && currentBankroll.stopLoss
@@ -863,17 +1058,14 @@ export const useAppStore = create<AppState>()(
 
         const updatedBankroll = {
           ...currentBankroll,
-          balance: currentBankroll.initialBalance,
+          initialBalance: preservedBalance,
+          balance: preservedBalance,
           profit: 0,
           drawdown: 0,
           stopLoss: stopLossToUse,
           management: {
-            ...currentBankroll.management,
-            initialBalance: currentBankroll.initialBalance,
-            stopLoss: stopLossToUse,
-            oscarCycleResetTimestamps: undefined,
-            cycleResetAfterRoundId: undefined,
-            cycleResetTimestamp: undefined
+            ...nextMgmt,
+            stopLoss: stopLossToUse
           }
         };
 
@@ -935,7 +1127,14 @@ export const useAppStore = create<AppState>()(
           ...state.bankrollBaccarat,
           balance: state.bankrollBaccarat.initialBalance,
           profit: 0,
-          drawdown: 0
+          drawdown: 0,
+          management: {
+            ...state.bankrollBaccarat.management,
+            oscarCycleResetTimestamps: undefined,
+            cycleResetAfterRoundId: undefined,
+            cycleResetTimestamp: undefined,
+            progressionCarryOver: undefined
+          }
         };
         const resetStrategiesBaccarat = state.strategiesBaccarat || [];
 
@@ -955,13 +1154,26 @@ export const useAppStore = create<AppState>()(
       }),
       
       updateBankroll: (update) => set((state) => {
-        const syncManagementChips = (baseMgmt: any, patchMgmt?: any, currentBalanceForAutoLevels?: number) => {
+        const syncManagementChips = (
+          baseMgmt: any,
+          patchMgmt?: any,
+          currentBalanceForAutoLevels?: number,
+          liveHistory: GameResult[] = []
+        ) => {
           const merged = patchMgmt ? { ...(baseMgmt || {}), ...patchMgmt } : { ...(baseMgmt || {}) };
           if (merged.gameTarget === undefined) {
             merged.gameTarget = GameType.BACCARAT;
           }
+          const isBaccaratTarget = merged.gameTarget === GameType.BACCARAT;
           if (merged.minBet === undefined || merged.minBet < 1) {
             merged.minBet = 1.00;
+          } else if (isBaccaratTarget) {
+            merged.minBet = snapBetToRegisteredChips(merged.minBet, {
+              isBaccarat: true,
+              minChip: 1.00,
+              minBet: 1.00,
+              rounding: 'nearest'
+            });
           }
           if (patchMgmt) {
             if (patchMgmt.minChip !== undefined && patchMgmt.initialBet === undefined) {
@@ -969,14 +1181,49 @@ export const useAppStore = create<AppState>()(
             } else if (patchMgmt.initialBet !== undefined && patchMgmt.minChip === undefined) {
               merged.minChip = patchMgmt.initialBet;
             }
-            const modeChanged = patchMgmt.mode !== undefined && patchMgmt.mode !== baseMgmt?.mode;
-            if (
-              modeChanged &&
-              !Object.prototype.hasOwnProperty.call(patchMgmt, 'cycleResetAfterRoundId')
-            ) {
-              merged.cycleResetAfterRoundId = undefined;
-              merged.cycleResetTimestamp = undefined;
+          }
+          if (isBaccaratTarget) {
+            if (merged.minChip !== undefined) {
+              merged.minChip = snapBetToRegisteredChips(merged.minChip, {
+                isBaccarat: true,
+                minChip: 1.00,
+                minBet: 1.00,
+                rounding: 'nearest'
+              });
             }
+            if (merged.initialBet !== undefined) {
+              merged.initialBet = snapBetToRegisteredChips(merged.initialBet, {
+                isBaccarat: true,
+                minChip: 1.00,
+                minBet: 1.00,
+                rounding: 'nearest'
+              });
+            }
+          }
+          if (patchMgmt) {
+            const hasExplicitDnaPatch =
+              Object.prototype.hasOwnProperty.call(patchMgmt, 'evolvedManagementDna') ||
+              Object.prototype.hasOwnProperty.call(patchMgmt, 'evolvedModeId');
+            if (patchMgmt.mode !== undefined && !hasExplicitDnaPatch && baseMgmt?.evolvedManagementDna) {
+              merged.evolvedModeId = undefined;
+              merged.evolvedModeName = undefined;
+              merged.evolvedManagementDna = undefined;
+            }
+            const dnaChanged =
+              merged.evolvedModeId !== baseMgmt?.evolvedModeId ||
+              Boolean(merged.evolvedManagementDna) !== Boolean(baseMgmt?.evolvedManagementDna) ||
+              (merged.evolvedManagementDna &&
+                baseMgmt?.evolvedManagementDna &&
+                JSON.stringify(merged.evolvedManagementDna) !== JSON.stringify(baseMgmt.evolvedManagementDna));
+            merged.hybridPositiveEnabled = true;
+            if (merged.evolvedManagementDna?.negativeCurve === 'flat_reset') {
+              merged.evolvedManagementDna = {
+                ...merged.evolvedManagementDna,
+                category: 'hybrid',
+                negativeCurve: 'surgical_kelly'
+              };
+            }
+            const modeChanged = (patchMgmt.mode !== undefined && patchMgmt.mode !== baseMgmt?.mode) || dnaChanged;
             const levelsExplicitlyChanged = patchMgmt.levels !== undefined && patchMgmt.levels !== baseMgmt?.levels;
             if (modeChanged && !levelsExplicitlyChanged) {
               const targetBalance =
@@ -984,6 +1231,40 @@ export const useAppStore = create<AppState>()(
                   ? (currentBalanceForAutoLevels as number)
                   : (merged.initialBalance || 1000);
               merged.levels = calculateMaxLevelsForBankrollShare(merged, targetBalance, 0.5, 1);
+            }
+            if (modeChanged) {
+              const carryOverExplicitlyChanged =
+                Object.prototype.hasOwnProperty.call(patchMgmt, 'progressionCarryOver') &&
+                patchMgmt.progressionCarryOver !== baseMgmt?.progressionCarryOver;
+              if (!carryOverExplicitlyChanged) {
+                if (liveHistory.length > 0 && baseMgmt) {
+                  const prevState = getDynamicBetAndState(liveHistory, baseMgmt, 1);
+                  const topRound = liveHistory[0];
+                  const hasZeroDeficit =
+                    (prevState.runningProfit || 0) >= (prevState.maxRunningProfit || 0) - 0.001 &&
+                    (prevState.runningProfit || 0) >= -0.001 &&
+                    (prevState.cycleLoss || 0) <= 0.001 &&
+                    (prevState.cycleUnitsBalance || 0) >= -1e-6 &&
+                    (prevState.cycleProfit || 0) >= -0.001;
+                  merged.progressionCarryOver = {
+                    afterRoundId: topRound?.id,
+                    afterTimestamp: topRound?.timestamp,
+                    level: hasZeroDeficit ? 0 : Math.max(0, Math.floor(prevState.currentLevel || 0)),
+                    runningProfit: safeRoundMoney(prevState.runningProfit || 0),
+                    maxRunningProfit: safeRoundMoney(Math.max(prevState.maxRunningProfit || 0, prevState.runningProfit || 0)),
+                    cycleLoss: hasZeroDeficit ? 0 : safeRoundMoney(prevState.cycleLoss || 0)
+                  };
+                } else {
+                  merged.progressionCarryOver = undefined;
+                }
+              }
+              const cycleResetExplicitlyChanged =
+                Object.prototype.hasOwnProperty.call(patchMgmt, 'cycleResetAfterRoundId') &&
+                patchMgmt.cycleResetAfterRoundId !== baseMgmt?.cycleResetAfterRoundId;
+              if (!cycleResetExplicitlyChanged) {
+                merged.cycleResetAfterRoundId = undefined;
+                merged.cycleResetTimestamp = undefined;
+              }
             }
           }
           if (merged.levels !== undefined) {
@@ -998,13 +1279,19 @@ export const useAppStore = create<AppState>()(
         if (state.isSimulationMode) {
           const simBankrollKey = 'simulationBankrollBaccarat';
           const currentSimBankroll = state[simBankrollKey] || defaultBankrollBaccarat;
+          const simHistory = state.simulationHistoryBaccarat || [];
           const effectiveSimBalance =
             update.balance !== undefined
               ? update.balance
-              : (update.initialBalance !== undefined && (state.simulationHistoryBaccarat || []).length === 0
+              : (update.initialBalance !== undefined && simHistory.length === 0
                   ? update.initialBalance
                   : currentSimBankroll.balance);
-          const mergedManagement = syncManagementChips(currentSimBankroll.management, update.management, effectiveSimBalance);
+          const mergedManagement = syncManagementChips(
+            currentSimBankroll.management,
+            update.management,
+            effectiveSimBalance,
+            simHistory
+          );
 
           const newSimBankroll = {
             ...currentSimBankroll,
@@ -1030,11 +1317,14 @@ export const useAppStore = create<AppState>()(
             newSimBankroll.isCustomStopLoss = true;
           }
 
+          const simShieldStopLoss = newSimBankroll.isCustomStopLoss && newSimBankroll.stopLoss > 0
+            ? newSimBankroll.stopLoss
+            : Math.max(newSimBankroll.stopLoss || 0, safeRoundMoney((newSimBankroll.initialBalance || 1000) * 0.50));
           newSimBankroll.management = {
             ...newSimBankroll.management,
             initialBalance: newSimBankroll.initialBalance,
             targetProfit: newSimBankroll.stopWin,
-            stopLoss: newSimBankroll.stopLoss
+            stopLoss: simShieldStopLoss
           };
 
           return {
@@ -1045,13 +1335,19 @@ export const useAppStore = create<AppState>()(
 
         const currentBankrollKey = 'bankrollBaccarat';
         const currentBankroll = state[currentBankrollKey] || defaultBankrollBaccarat;
+        const liveHistory = state.historyBaccarat || [];
         const effectiveBalance =
           update.balance !== undefined
             ? update.balance
-            : (update.initialBalance !== undefined && (state.historyBaccarat || []).length === 0
+            : (update.initialBalance !== undefined && liveHistory.length === 0
                 ? update.initialBalance
                 : currentBankroll.balance);
-        const mergedManagement = syncManagementChips(currentBankroll.management, update.management, effectiveBalance);
+        const mergedManagement = syncManagementChips(
+          currentBankroll.management,
+          update.management,
+          effectiveBalance,
+          liveHistory
+        );
 
         const newBankroll = { 
           ...currentBankroll, 
@@ -1079,11 +1375,14 @@ export const useAppStore = create<AppState>()(
           newBankroll.isCustomStopLoss = true;
         }
 
+        const liveShieldStopLoss = newBankroll.isCustomStopLoss && newBankroll.stopLoss > 0
+          ? newBankroll.stopLoss
+          : Math.max(newBankroll.stopLoss || 0, safeRoundMoney((newBankroll.initialBalance || 1000) * 0.50));
         newBankroll.management = {
           ...newBankroll.management,
           initialBalance: newBankroll.initialBalance,
           targetProfit: newBankroll.stopWin,
-          stopLoss: newBankroll.stopLoss
+          stopLoss: liveShieldStopLoss
         };
         return { 
           [currentBankrollKey]: newBankroll,
@@ -1116,7 +1415,46 @@ export const useAppStore = create<AppState>()(
         if (sanitizedUpdate.autoBestManagementMode !== undefined) {
           sanitizedUpdate.autoBestManagementMode = Boolean(sanitizedUpdate.autoBestManagementMode);
         }
-        const nextSettings = { ...state.settings, ...sanitizedUpdate };
+        if (sanitizedUpdate.smartAdaptive3to6Enabled !== undefined) {
+          sanitizedUpdate.smartAdaptive3to6Enabled = Boolean(sanitizedUpdate.smartAdaptive3to6Enabled);
+        }
+        if (sanitizedUpdate.autoManagementEvolutionEnabled !== undefined) {
+          sanitizedUpdate.autoManagementEvolutionEnabled = Boolean(sanitizedUpdate.autoManagementEvolutionEnabled);
+        }
+        if (sanitizedUpdate.hybridPositiveModesEnabled !== undefined) {
+          sanitizedUpdate.hybridPositiveModesEnabled = true;
+        }
+        const nextSettings = { ...state.settings, ...sanitizedUpdate, hybridPositiveModesEnabled: true };
+
+        if (sanitizedUpdate.hybridPositiveModesEnabled !== undefined) {
+          const syncHybridOnBankroll = (br: typeof defaultBankrollBaccarat) => {
+            if (!br || !br.management) return br;
+            const nextMgmt: ManagementConfig = {
+              ...br.management,
+              hybridPositiveEnabled: true
+            };
+            const computedStop = calculateCumulativeGaleLoss(nextMgmt, br.initialBalance || 1000, 1);
+            const nextStopLoss = (br.isCustomStopLoss && br.stopLoss > 0) ? br.stopLoss : computedStop;
+            nextMgmt.stopLoss = (br.isCustomStopLoss && br.stopLoss > 0)
+              ? br.stopLoss
+              : Math.max(nextStopLoss || 0, safeRoundMoney((br.initialBalance || 1000) * 0.50));
+            return {
+              ...br,
+              stopLoss: nextStopLoss,
+              management: nextMgmt
+            };
+          };
+          const nextBrBaccarat = syncHybridOnBankroll(state.bankrollBaccarat);
+          const nextSimBaccarat = syncHybridOnBankroll(state.simulationBankrollBaccarat);
+          const nextBrRoulette = syncHybridOnBankroll(state.bankrollRoulette);
+          return {
+            settings: nextSettings,
+            bankrollBaccarat: nextBrBaccarat,
+            simulationBankrollBaccarat: nextSimBaccarat,
+            bankrollRoulette: nextBrRoulette,
+            bankroll: state.isSimulationMode ? nextSimBaccarat : nextBrBaccarat
+          };
+        }
 
         return { settings: nextSettings };
       }),
@@ -1310,6 +1648,7 @@ export const useAppStore = create<AppState>()(
         const minWinRate = state.settings?.strategyMinWinRate ?? 70;
         const minSamples = state.settings?.strategyMinSamples ?? 1;
         const adaptiveSens = state.settings?.adaptiveSensitivity ?? 'auto';
+        const smart3to6 = state.settings?.smartAdaptive3to6Enabled !== false;
         const activeMgmt = (isSim ? state.simulationBankrollBaccarat?.management : state.bankrollBaccarat?.management) || state.bankroll.management;
         const updatedBaccaratStrategies = syncBaccaratMinedAndAdaptiveStrategies(
           state.strategiesBaccarat || [],
@@ -1319,7 +1658,8 @@ export const useAppStore = create<AppState>()(
           state.deletedSystemStrategyIds || [],
           adaptiveSens,
           false,
-          minSamples
+          minSamples,
+          smart3to6
         );
 
         return {
@@ -1337,6 +1677,7 @@ export const useAppStore = create<AppState>()(
         const minWinRate = state.settings?.strategyMinWinRate ?? 70;
         const minSamples = state.settings?.strategyMinSamples ?? 1;
         const adaptiveSens = state.settings?.adaptiveSensitivity ?? 'auto';
+        const smart3to6 = state.settings?.smartAdaptive3to6Enabled !== false;
         const activeMgmt = (state.isSimulationMode ? state.simulationBankrollBaccarat?.management : state.bankrollBaccarat?.management) || state.bankroll.management;
         const updatedBaccaratStrategies = syncBaccaratMinedAndAdaptiveStrategies(
           state.strategiesBaccarat || [],
@@ -1346,7 +1687,8 @@ export const useAppStore = create<AppState>()(
           state.deletedSystemStrategyIds || [],
           adaptiveSens,
           true,
-          minSamples
+          minSamples,
+          smart3to6
         );
 
         return {
@@ -1369,6 +1711,7 @@ export const useAppStore = create<AppState>()(
         const minWinRate = state.settings?.strategyMinWinRate ?? 70;
         const minSamples = state.settings?.strategyMinSamples ?? 1;
         const adaptiveSens = state.settings?.adaptiveSensitivity ?? 'auto';
+        const smart3to6 = state.settings?.smartAdaptive3to6Enabled !== false;
         const activeMgmt = (isSim ? state.simulationBankrollBaccarat?.management : state.bankrollBaccarat?.management) || state.bankroll.management;
         const miningSource =
           newBacktestHistory.length > newGameHistory.length ? newBacktestHistory : newGameHistory;
@@ -1380,7 +1723,8 @@ export const useAppStore = create<AppState>()(
           state.deletedSystemStrategyIds || [],
           adaptiveSens,
           true,
-          minSamples
+          minSamples,
+          smart3to6
         );
 
         return {
@@ -1407,6 +1751,7 @@ export const useAppStore = create<AppState>()(
           const minWinRate = state.settings?.strategyMinWinRate ?? 70;
           const minSamples = state.settings?.strategyMinSamples ?? 1;
           const adaptiveSens = state.settings?.adaptiveSensitivity ?? 'auto';
+          const smart3to6 = state.settings?.smartAdaptive3to6Enabled !== false;
           const activeMgmt = (isSim ? state.simulationBankrollBaccarat?.management : state.bankrollBaccarat?.management) || state.bankroll.management;
           const updatedBaccaratStrategies = syncBaccaratMinedAndAdaptiveStrategies(
             state.strategiesBaccarat || [],
@@ -1416,7 +1761,8 @@ export const useAppStore = create<AppState>()(
             state.deletedSystemStrategyIds || [],
             adaptiveSens,
             true,
-            minSamples
+            minSamples,
+            smart3to6
           );
 
           set({
@@ -1436,6 +1782,7 @@ export const useAppStore = create<AppState>()(
           const minWinRate = latest.settings?.strategyMinWinRate ?? 70;
           const minSamples = latest.settings?.strategyMinSamples ?? 1;
           const adaptiveSens = latest.settings?.adaptiveSensitivity ?? 'auto';
+          const smart3to6 = latest.settings?.smartAdaptive3to6Enabled !== false;
           const activeMgmt = (latest.isSimulationMode ? latest.simulationBankrollBaccarat?.management : latest.bankrollBaccarat?.management) || latest.bankroll.management;
           const updatedBaccaratStrategies = syncBaccaratMinedAndAdaptiveStrategies(
             latest.strategiesBaccarat || [],
@@ -1445,7 +1792,8 @@ export const useAppStore = create<AppState>()(
             latest.deletedSystemStrategyIds || [],
             adaptiveSens,
             true,
-            minSamples
+            minSamples,
+            smart3to6
           );
           set({
             strategiesBaccarat: updatedBaccaratStrategies,
@@ -1701,6 +2049,8 @@ export const useAppStore = create<AppState>()(
             strategiesBaccarat: cleanSystemBaccarat,
             strategies: cleanSystemBaccarat,
             deletedSystemStrategyIds: [],
+            evolvedManagementModes: [],
+            managementEvolutionLogs: [],
 
             dailyHistory: [],
             currentSession: null,
@@ -1726,6 +2076,8 @@ export const useAppStore = create<AppState>()(
           strategiesBaccarat: state.strategiesBaccarat,
           deletedSystemStrategyIds: state.deletedSystemStrategyIds,
           settings: state.settings,
+          evolvedManagementModes: (state.evolvedManagementModes || []).slice(0, 12),
+          managementEvolutionLogs: (state.managementEvolutionLogs || []).slice(0, 20),
           activeOperationalDateBaccarat: state.activeOperationalDateBaccarat,
           historyBaccarat: (state.historyBaccarat || []).slice(0, 300),
           dailyHistory: (state.dailyHistory || []).slice(0, 30).map((rec: any) => ({
@@ -1828,7 +2180,10 @@ export const useAppStore = create<AppState>()(
           strategyMinWinRate: persistedState.settings?.strategyMinWinRate ?? 70,
           strategyMinSamples: Math.max(0, Math.min(5000, Math.round(persistedState.settings?.strategyMinSamples ?? 1))),
           autoEvolutionEnabled: persistedState.settings?.autoEvolutionEnabled !== false,
-          autoBestManagementMode: persistedState.settings?.autoBestManagementMode === true
+          autoBestManagementMode: persistedState.settings?.autoBestManagementMode === true,
+          smartAdaptive3to6Enabled: persistedState.settings?.smartAdaptive3to6Enabled !== false,
+          autoManagementEvolutionEnabled: persistedState.settings?.autoManagementEvolutionEnabled !== false,
+          hybridPositiveModesEnabled: persistedState.settings?.hybridPositiveModesEnabled !== false
         };
 
         if (combinedHistoryBaccarat && combinedHistoryBaccarat.length > 0) {
@@ -1864,25 +2219,46 @@ export const useAppStore = create<AppState>()(
           if (mgmt.gameTarget === undefined) {
             mgmt.gameTarget = GameType.BACCARAT;
           }
-          if (mgmt.minChip !== undefined && mgmt.minChip < 1) {
+          if (mgmt.minChip !== undefined) {
+            mgmt.minChip = snapBetToRegisteredChips(mgmt.minChip, {
+              isBaccarat: true,
+              minChip: 1.00,
+              minBet: 1.00,
+              rounding: 'nearest'
+            });
+          } else {
             mgmt.minChip = 1.00;
-            mgmt.minBet = Math.max(0.50, mgmt.minBet || 0.50);
-            mgmt.initialBet = Math.max(1.00, mgmt.initialBet || 1.00);
-          } else if (mgmt.minChip !== undefined && mgmt.initialBet !== undefined && mgmt.minChip !== mgmt.initialBet) {
-            mgmt.initialBet = mgmt.minChip;
           }
+          mgmt.initialBet = mgmt.minChip;
           if (mgmt.minBet === undefined || mgmt.minBet < 1) {
             mgmt.minBet = 1.00;
+          } else {
+            mgmt.minBet = snapBetToRegisteredChips(mgmt.minBet, {
+              isBaccarat: true,
+              minChip: 1.00,
+              minBet: 1.00,
+              rounding: 'nearest'
+            });
           }
           delete mgmt.stakeMultiplier;
           delete mgmt.manualGaleChips;
           delete mgmt.multiplier;
+          mgmt.hybridPositiveEnabled = true;
+          if (mgmt.evolvedManagementDna?.negativeCurve === 'flat_reset') {
+            mgmt.evolvedManagementDna = {
+              ...mgmt.evolvedManagementDna,
+              category: 'hybrid',
+              negativeCurve: 'surgical_kelly'
+            };
+          }
           mgmt.initialBalance = br.initialBalance || 1000;
           const computedStop = calculateCumulativeGaleLoss(mgmt, mgmt.initialBalance, 1);
           const nextStopLoss = (br.isCustomStopLoss && br.stopLoss > 0)
             ? br.stopLoss
             : computedStop;
-          mgmt.stopLoss = nextStopLoss;
+          mgmt.stopLoss = (br.isCustomStopLoss && br.stopLoss > 0)
+            ? br.stopLoss
+            : Math.max(nextStopLoss || 0, safeRoundMoney(mgmt.initialBalance * 0.50));
           return {
             ...br,
             isCustomStopLoss: Boolean(br.isCustomStopLoss),

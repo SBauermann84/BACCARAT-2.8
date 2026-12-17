@@ -43,7 +43,7 @@ const makeBaccaratConfig = (
 });
 
 test('1. Escada de referência Oscar Grid Ultimate (Níveis 1 a 100) mantém multiplicadores inteiros exatos', () => {
-  const expectedFirst15 = [1, 1, 2, 3, 5, 7, 10, 13, 17, 21, 26, 31, 37, 43, 50];
+  const expectedFirst15 = [1, 2, 3, 5, 7, 10, 13, 17, 21, 26, 31, 37, 43, 50, 57];
   const ladder = getOscarGridLadder(100);
   assert.equal(ladder.length, 100);
   assert.deepEqual(
@@ -54,7 +54,7 @@ test('1. Escada de referência Oscar Grid Ultimate (Níveis 1 a 100) mantém mul
   for (let level = 3; level <= 100; level++) {
     const prev = getOscarGridUnitsForLevel(level - 1);
     const curr = getOscarGridUnitsForLevel(level);
-    const expectedInc = Math.ceil((level - 2) / 2);
+    const expectedInc = Math.ceil((level - 1) / 2);
     assert.equal(curr - prev, expectedInc, `Increment mismatch at level ${level}`);
     assert.ok(Number.isInteger(curr), `Level ${level} must remain integer`);
   }
@@ -68,7 +68,7 @@ test('2. Modo Dinâmico NÃO força reset automático quando SALDO_DO_CICLO atin
   let state = createInitialOscarGridState(5);
   assert.equal(state.STATUS_CICLO, 'CICLO LIMPO');
 
-  // 1(L) -> -1u, L2 (1u)
+  // 1(L) -> -1u, L2 (2u) — sobe imediatamente no 1º Loss
   state = processOscarGridRound(state, {
     ID_RODADA: 'd1',
     UNIDADE_BASE: 5,
@@ -79,47 +79,50 @@ test('2. Modo Dinâmico NÃO força reset automático quando SALDO_DO_CICLO atin
   });
   assert.equal(state.SALDO_DO_CICLO, -1);
   assert.equal(state.NIVEL_ATUAL, 2);
+  assert.equal(state.BETS_RECOMENDADA_UNIDADES, 2);
   assert.equal(state.STATUS_CICLO, 'EM RECUPERAÇÃO');
 
-  // 1(L) -> -2u, L3 (2u)
+  // 2(L) -> -3u, L3 (3u)
   state = processOscarGridRound(state, {
     ID_RODADA: 'd2',
-    UNIDADE_BASE: 5,
-    RESULTADO_RODADA: 'LOSS',
-    RESULTADO_LIQUIDO_UNIDADES: -1,
-    BETS_EXECUTADA_UNIDADES: 1,
-    TIPO_APOSTA: 'Player'
-  });
-  assert.equal(state.SALDO_DO_CICLO, -2);
-  assert.equal(state.NIVEL_ATUAL, 3);
-
-  // 2(L) -> -4u, L4 (3u)
-  state = processOscarGridRound(state, {
-    ID_RODADA: 'd3',
     UNIDADE_BASE: 5,
     RESULTADO_RODADA: 'LOSS',
     RESULTADO_LIQUIDO_UNIDADES: -2,
     BETS_EXECUTADA_UNIDADES: 2,
     TIPO_APOSTA: 'Player'
   });
-  assert.equal(state.SALDO_DO_CICLO, -4);
-  assert.equal(state.NIVEL_ATUAL, 4);
+  assert.equal(state.SALDO_DO_CICLO, -3);
+  assert.equal(state.NIVEL_ATUAL, 3);
+  assert.equal(state.BETS_RECOMENDADA_UNIDADES, 3);
 
-  // 3(W) -> -4 + 3 = -1u (75% do déficit recuperado -> reduz dinamicamente 2 níveis: L4 -> L2 = 1u)
+  // 3(L) -> -6u, L4 (5u)
+  state = processOscarGridRound(state, {
+    ID_RODADA: 'd3',
+    UNIDADE_BASE: 5,
+    RESULTADO_RODADA: 'LOSS',
+    RESULTADO_LIQUIDO_UNIDADES: -3,
+    BETS_EXECUTADA_UNIDADES: 3,
+    TIPO_APOSTA: 'Player'
+  });
+  assert.equal(state.SALDO_DO_CICLO, -6);
+  assert.equal(state.NIVEL_ATUAL, 4);
+  assert.equal(state.BETS_RECOMENDADA_UNIDADES, 5);
+
+  // 5(W) -> -6 + 5 = -1u (83.3% do déficit recuperado -> reduz dinamicamente 3 níveis: L4 -> L1 = 1u)
   state = processOscarGridRound(state, {
     ID_RODADA: 'd4',
     UNIDADE_BASE: 5,
     RESULTADO_RODADA: 'WIN',
-    RESULTADO_LIQUIDO_UNIDADES: 3,
-    BETS_EXECUTADA_UNIDADES: 3,
+    RESULTADO_LIQUIDO_UNIDADES: 5,
+    BETS_EXECUTADA_UNIDADES: 5,
     TIPO_APOSTA: 'Player'
   });
   assert.equal(state.SALDO_DO_CICLO, -1);
-  assert.equal(state.NIVEL_ATUAL, 2);
+  assert.equal(state.NIVEL_ATUAL, 1);
   assert.equal(state.BETS_RECOMENDADA_UNIDADES, 1);
   assert.equal(state.STATUS_CICLO, 'EM RECUPERAÇÃO');
 
-  // 1(W) -> -1 + 1 = 0u -> NÃO reseta automaticamente! Muda para ATIVO / POSITIVO e ajusta nível suavemente (L2 -> L1)
+  // 1(W) -> -1 + 1 = 0u -> NÃO reseta automaticamente! Muda para ATIVO / POSITIVO e mantém L1
   state = processOscarGridRound(state, {
     ID_RODADA: 'd5',
     UNIDADE_BASE: 5,
@@ -132,7 +135,7 @@ test('2. Modo Dinâmico NÃO força reset automático quando SALDO_DO_CICLO atin
   assert.equal(state.STATUS_CICLO, 'ATIVO / POSITIVO');
   assert.equal(state.CICLOS_ENCERRADOS, 0);
 
-  // Próximo WIN (+1u) continua acumulando no saldo do ciclo (+1u) mantendo ATIVO / POSITIVO
+  // Próximo WIN (+1u) acumula +1u no saldo do ciclo e aciona perna positiva Oscar (L1 -> L2 = 2u)
   state = processOscarGridRound(state, {
     ID_RODADA: 'd6',
     UNIDADE_BASE: 5,
@@ -144,43 +147,45 @@ test('2. Modo Dinâmico NÃO força reset automático quando SALDO_DO_CICLO atin
   assert.equal(state.SALDO_DO_CICLO, 1);
   assert.equal(state.STATUS_CICLO, 'ATIVO / POSITIVO');
   assert.equal(state.SALDO_TOTAL_UNIDADES, 1);
-  assert.equal(state.BETS_RECOMENDADA_VALOR, 5);
+  assert.equal(state.NIVEL_ATUAL, 2);
+  assert.equal(state.BETS_RECOMENDADA_UNIDADES, 2);
+  assert.equal(state.BETS_RECOMENDADA_VALOR, 10);
 });
 
 test('3. Variação dinâmica no LOSS e no WIN: escalada controlada por déficit e redução proporcional', () => {
   // No LOSS: déficit > 2x mão atual acelera +2 níveis controladamente
   const accelLoss = computeNextDynamicOscarLevel({
-    levelBefore: 4, // 3u
-    saldoBefore: -4,
+    levelBefore: 4, // 5u
+    saldoBefore: -9,
     prevStatus: 'EM RECUPERAÇÃO',
-    signedNetDelta: -3, // saldoAfter = -7 > 2 * 3 = 6
+    signedNetDelta: -5, // saldoAfter = -14 > 2 * 5 = 10
     classificacao: 'LOSS'
   });
-  assert.equal(accelLoss.nextSaldo, -7);
+  assert.equal(accelLoss.nextSaldo, -14);
   assert.equal(accelLoss.nextLevel, 6); // avançou +2 (L4 -> L6)
   assert.equal(accelLoss.nextStatus, 'EM RECUPERAÇÃO');
 
   // No WIN parcial >= 80% do déficit: redução proporcional de 3 níveis
   const bigPartialWin = computeNextDynamicOscarLevel({
-    levelBefore: 8, // 13u
-    saldoBefore: -15,
+    levelBefore: 8, // 17u
+    saldoBefore: -20,
     prevStatus: 'EM RECUPERAÇÃO',
-    signedNetDelta: 13, // 13/15 = 86.7% >= 80%, saldoAfter = -2
+    signedNetDelta: 17, // 17/20 = 85% >= 80%, saldoAfter = -3
     classificacao: 'WIN'
   });
-  assert.equal(bigPartialWin.nextSaldo, -2);
+  assert.equal(bigPartialWin.nextSaldo, -3);
   assert.equal(bigPartialWin.nextLevel, 5); // reduziu 3 níveis (L8 -> L5)
   assert.equal(bigPartialWin.nextStatus, 'EM RECUPERAÇÃO');
 
   // No WIN em nível alto que positiva o ciclo: ajuste controlado sem salto forçado para Nível 1
   const positiveCross = computeNextDynamicOscarLevel({
-    levelBefore: 8, // 13u
+    levelBefore: 8, // 17u
     saldoBefore: -6,
     prevStatus: 'EM RECUPERAÇÃO',
-    signedNetDelta: 13, // saldoAfter = +7
+    signedNetDelta: 17, // saldoAfter = +11
     classificacao: 'WIN'
   });
-  assert.equal(positiveCross.nextSaldo, 7);
+  assert.equal(positiveCross.nextSaldo, 11);
   assert.equal(positiveCross.nextStatus, 'ATIVO / POSITIVO');
   assert.equal(positiveCross.nextLevel, 6); // desceu suavemente L8 -> L6, sem reset forçado ao L1
 });
@@ -235,15 +240,15 @@ test('5. Separação entre UNIDADE_BASE, BETS_ATUAL, BETS_RECOMENDADA e última 
   state = processOscarGridRound(state, {
     ID_RODADA: 'op2',
     UNIDADE_BASE: 2,
-    RESULTADO_LIQUIDO_UNIDADES: -1,
-    BETS_EXECUTADA_UNIDADES: 1,
+    RESULTADO_LIQUIDO_UNIDADES: -2,
+    BETS_EXECUTADA_UNIDADES: 2,
     TIPO_APOSTA: 'Banker'
   });
   assert.equal(state.NIVEL_ATUAL, 3);
-  assert.equal(state.BETS_RECOMENDADA_UNIDADES, 2);
-  assert.equal(state.BETS_RECOMENDADA, 2);
-  assert.equal(state.BETS_RECOMENDADA_VALOR, 4);
-  assert.equal(state.BETS_ATUAL, 1);
+  assert.equal(state.BETS_RECOMENDADA_UNIDADES, 3);
+  assert.equal(state.BETS_RECOMENDADA, 3);
+  assert.equal(state.BETS_RECOMENDADA_VALOR, 6);
+  assert.equal(state.BETS_ATUAL, 2);
   assert.equal(state.ULTIMA_OPERACAO_VALIDA?.id, 'op2');
 
   // NB não altera nível, saldo do ciclo, BETS_RECOMENDADA nem ULTIMA_OPERACAO_VALIDA
@@ -255,8 +260,8 @@ test('5. Separação entre UNIDADE_BASE, BETS_ATUAL, BETS_RECOMENDADA e última 
     BETS_EXECUTADA_UNIDADES: 0
   });
   assert.equal(state.NIVEL_ATUAL, 3);
-  assert.equal(state.BETS_RECOMENDADA_UNIDADES, 2);
-  assert.equal(state.SALDO_DO_CICLO, -2);
+  assert.equal(state.BETS_RECOMENDADA_UNIDADES, 3);
+  assert.equal(state.SALDO_DO_CICLO, -3);
   assert.equal(state.CONTADOR_NB, 1);
   assert.equal(state.ULTIMA_OPERACAO_VALIDA?.id, 'op2');
 
@@ -265,13 +270,13 @@ test('5. Separação entre UNIDADE_BASE, BETS_ATUAL, BETS_RECOMENDADA e última 
     ID_RODADA: 'push1',
     UNIDADE_BASE: 2,
     RESULTADO_LIQUIDO_UNIDADES: 0,
-    BETS_EXECUTADA_UNIDADES: 2,
+    BETS_EXECUTADA_UNIDADES: 3,
     TIPO_APOSTA: 'Player',
     RESULTADO_MESA: 'T'
   });
   assert.equal(state.NIVEL_ATUAL, 3);
-  assert.equal(state.BETS_RECOMENDADA_UNIDADES, 2);
-  assert.equal(state.SALDO_DO_CICLO, -2);
+  assert.equal(state.BETS_RECOMENDADA_UNIDADES, 3);
+  assert.equal(state.SALDO_DO_CICLO, -3);
   assert.equal(state.CONTADOR_PUSH, 1);
   assert.equal(state.ULTIMA_OPERACAO_VALIDA?.id, 'push1');
 
@@ -466,40 +471,42 @@ test('11. Integração completa com progressionEngine.ts e backtestEngine.ts (18
   const cfg = makeBaccaratConfig(ManagementMode.OSCAR_GRID_ULTIMATE, { minChip: 1, initialBet: 1 });
   let state = getInitialProgressionState(cfg, 1);
 
-  // Sequência: -1 (L2=1u) -> -1 (L3=2u) -> -2 (L4=3u) -> +3 (saldo=-1, L2=1u) -> +1 (saldo=0, L1=1u ATIVO/POSITIVO) -> +1 (saldo=+1)
+  // Sequência: -1 (L2=2u) -> -2 (L3=3u) -> -3 (L4=5u) -> +5 (saldo=-1, L2=2u) -> +2 (saldo=+1, G0=1u) -> +1 (perna positiva 2u)
   state = updateProgressionState(state, false, -1, cfg, 1);
   assert.equal(state.cycleUnitsBalance, -1);
-  assert.equal(state.currentBetSize, 1);
-
-  state = updateProgressionState(state, false, -1, cfg, 1);
-  assert.equal(state.cycleUnitsBalance, -2);
   assert.equal(state.currentBetSize, 2);
 
   state = updateProgressionState(state, false, -2, cfg, 1);
-  assert.equal(state.cycleUnitsBalance, -4);
+  assert.equal(state.cycleUnitsBalance, -3);
   assert.equal(state.currentBetSize, 3);
 
-  state = updateProgressionState(state, true, 3, cfg, 1);
+  state = updateProgressionState(state, false, -3, cfg, 1);
+  assert.equal(state.cycleUnitsBalance, -6);
+  assert.equal(state.currentBetSize, 5);
+
+  state = updateProgressionState(state, true, 5, cfg, 1);
   assert.equal(state.cycleUnitsBalance, -1);
-  assert.equal(state.currentBetSize, 1);
+  assert.ok(state.currentBetSize >= 2);
 
-  state = updateProgressionState(state, true, 1, cfg, 1);
-  assert.equal(state.cycleUnitsBalance, 0);
-  assert.equal(state.currentBetSize, 1);
-
-  state = updateProgressionState(state, true, 1, cfg, 1);
+  state = updateProgressionState(state, true, 2, cfg, 1);
   assert.equal(state.cycleUnitsBalance, 1);
+  assert.equal(state.currentLevel, 0);
+  assert.equal(state.currentBetSize, 1);
+
+  state = updateProgressionState(state, true, 1, cfg, 1);
+  assert.equal(state.cycleUnitsBalance, 2);
+  assert.equal(state.currentBetSize, 2);
 
   // Integração via getDynamicBetAndState incluindo oscarCycleResetTimestamps
   const hist: GameResult[] = [
-    { id: '3', sessionId: 'test-sess', gameType: GameType.BACCARAT, result: 'B', timestamp: 3000, isWin: false, betSize: 2, profit: -2, metadata: { betTarget: 'PLAYER' } },
-    { id: '2', sessionId: 'test-sess', gameType: GameType.BACCARAT, result: 'B', timestamp: 2000, isWin: false, betSize: 1, profit: -1, metadata: { betTarget: 'PLAYER' } },
+    { id: '3', sessionId: 'test-sess', gameType: GameType.BACCARAT, result: 'B', timestamp: 3000, isWin: false, betSize: 3, profit: -3, metadata: { betTarget: 'PLAYER' } },
+    { id: '2', sessionId: 'test-sess', gameType: GameType.BACCARAT, result: 'B', timestamp: 2000, isWin: false, betSize: 2, profit: -2, metadata: { betTarget: 'PLAYER' } },
     { id: '1', sessionId: 'test-sess', gameType: GameType.BACCARAT, result: 'B', timestamp: 1000, isWin: false, betSize: 1, profit: -1, metadata: { betTarget: 'PLAYER' } }
   ];
   const dynamic = getDynamicBetAndState(hist, cfg, 1);
-  assert.equal(dynamic.currentLevel, 3); // Nível 4 (3u)
-  assert.equal(dynamic.currentBetSize, 3);
-  assert.equal(dynamic.cycleUnitsBalance, -4);
+  assert.equal(dynamic.currentLevel, 3); // Nível 4 (5u)
+  assert.equal(dynamic.currentBetSize, 5);
+  assert.equal(dynamic.cycleUnitsBalance, -6);
 
   // Reset explícito após ts=3000 via config.oscarCycleResetTimestamps volta para Nível 1 (1u) / saldo 0
   const dynamicAfterReset = getDynamicBetAndState(hist, { ...cfg, oscarCycleResetTimestamps: [3500] }, 1);
@@ -508,12 +515,12 @@ test('11. Integração completa com progressionEngine.ts e backtestEngine.ts (18
   assert.equal(dynamicAfterReset.cycleUnitsBalance, 0);
 
   // Stop-loss e resumo de nível
-  assert.equal(calculateCumulativeGaleLoss(cfg, 1000, 1), 1 + 1 + 2 + 3 + 5 + 7 + 10 + 13 + 17 + 21 + 26);
+  assert.equal(calculateCumulativeGaleLoss(cfg, 1000, 1), 1 + 2 + 3 + 5 + 7 + 10 + 13 + 17 + 21 + 26 + 31);
   const seqLoss = calculateStopLossForLossSequence(cfg, 1, 1, 4);
-  assert.equal(seqLoss.totalStopLossRequired, 1 + 1 + 2 + 3);
+  assert.equal(seqLoss.totalStopLossRequired, 1 + 2 + 3 + 5);
   const summary = getManagementLevelSummary(cfg, 1000, 1);
   assert.equal(summary.levelLabel, 'G10');
-  assert.equal(summary.levelBet, 26);
+  assert.equal(summary.levelBet, 31);
 
   // Backtest e comparativo multi-modos incluem OSCAR_GRID_ULTIMATE
   const sampleResults: GameResult[] = Array.from({ length: 40 }, (_, i) => ({

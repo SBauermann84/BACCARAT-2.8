@@ -316,14 +316,14 @@ export const learningService = {
       .filter(record => record.gameType === GameType.BACCARAT)
       .flatMap(record => record.archivedOperations || []);
 
-    const allBaccarat = [...pastBaccaratOps, ...backtestHistoryBaccarat.slice(0, 2000), ...historyBaccarat.slice(0, 2000)];
+    const allBaccarat = [...pastBaccaratOps, ...backtestHistoryBaccarat.slice(0, 20000), ...historyBaccarat.slice(0, 20000)];
     if (allBaccarat.length >= 3) {
       const uniqueBaccaratMap = new Map<string, GameResult>();
       allBaccarat.forEach((r, idx) => {
         const key = r.id || `${r.timestamp}_${r.result}_${idx}`;
         uniqueBaccaratMap.set(key, r);
       });
-      this.indexResults(Array.from(uniqueBaccaratMap.values()).slice(0, 2500), GameType.BACCARAT, true);
+      this.indexResults(Array.from(uniqueBaccaratMap.values()).slice(0, 20000), GameType.BACCARAT, true);
     }
 
     this.persist();

@@ -96,10 +96,11 @@ test('calculateMaxLevelsForBankrollShare caps Stop Loss at <= 50% of current ban
   assert.equal(calculateMaxLevelsForBankrollShare(makeConfig(ManagementMode.FIBONACCI), 1000, 0.5, 1), 11);
   assert.equal(calculateMaxLevelsForBankrollShare(makeConfig(ManagementMode.D_ALEMBERT), 1000, 0.5, 1), 30);
 
-  // Positive progressions follow pure 50% cap as well (e.g. R$ 200 balance, R$ 10 chip -> cap R$ 100 -> 10 levels)
-  assert.equal(
-    calculateMaxLevelsForBankrollShare(makeConfig(ManagementMode.SOROS, { minChip: 10, initialBet: 10 }), 200, 0.5, 1),
-    10
+  // Permanent Hybrid Soros respects 50% cap over its active recovery ladder (R$ 200 balance, R$ 10 chip -> <= R$ 100)
+  const sorosHybridLvls = calculateMaxLevelsForBankrollShare(makeConfig(ManagementMode.SOROS, { minChip: 10, initialBet: 10 }), 200, 0.5, 1);
+  assert.ok(sorosHybridLvls >= 2 && sorosHybridLvls <= 6, `Expected Hybrid Soros recovery levels within 2..6 on R$ 200/10, got ${sorosHybridLvls}`);
+  assert.ok(
+    calculateCumulativeGaleLoss(makeConfig(ManagementMode.SOROS, { minChip: 10, initialBet: 10, levels: sorosHybridLvls }), 200, 1) <= 100
   );
 
   // Tiny bankroll where even G0 exceeds 50% falls back cleanly to 0
@@ -220,7 +221,9 @@ test('useAppStore.resetHistory archives executed Baccarat sessions into dailyHis
 
   const st1 = useAppStore.getState();
   assert.equal(st1.historyBaccarat.length, 0);
-  assert.equal(st1.bankrollBaccarat.balance, 1000);
+  assert.equal(st1.bankrollBaccarat.balance, 1001);
+  assert.equal(st1.bankrollBaccarat.initialBalance, 1001);
+  assert.equal(st1.bankrollBaccarat.profit, 0);
   assert.equal(st1.dailyHistory.length, 1);
   assert.equal(st1.dailyHistory[0].initialBalance, 1000);
   assert.equal(st1.dailyHistory[0].finalBalance, 1001);
@@ -232,17 +235,57 @@ test('useAppStore.resetHistory archives executed Baccarat sessions into dailyHis
   assert.equal(dailyStatsService.getLocalDailyStatsSync().length, 1);
   assert.ok(rawStorage.has('casino_daily_stats_v1'));
 
-  // 2. Resetting again while empty must NOT create an empty duplicate record
+  // 2. Resetting after a losing session (R$ 100.00 -> R$ 92.80) MUST preserve R$ 92.80 (never revert to R$ 100.00)
+  useAppStore.setState((s) => ({
+    ...s,
+    historyBaccarat: [makeRound('r3', 2500, false, -7.2, 1, 'B')],
+    history: [makeRound('r3', 2500, false, -7.2, 1, 'B')],
+    bankrollBaccarat: {
+      ...s.bankrollBaccarat,
+      initialBalance: 100,
+      balance: 92.8,
+      profit: -7.2,
+      isCustomStopLoss: false,
+      management: {
+        ...s.bankrollBaccarat.management,
+        mode: ManagementMode.MARTINGALE,
+        minChip: 1,
+        initialBet: 1,
+        levels: 5
+      }
+    }
+  }));
   useAppStore.getState().resetHistory(GameType.BACCARAT);
-  assert.equal(useAppStore.getState().dailyHistory.length, 1);
+  const stLoss = useAppStore.getState();
+  assert.equal(stLoss.historyBaccarat.length, 0);
+  assert.equal(stLoss.bankrollBaccarat.balance, 92.8);
+  assert.equal(stLoss.bankrollBaccarat.initialBalance, 92.8);
+  assert.equal(stLoss.bankrollBaccarat.profit, 0);
+  assert.ok(stLoss.bankrollBaccarat.stopLoss <= 92.8 * 0.5 + 1e-6);
+  assert.equal(stLoss.dailyHistory.length, 2);
+  assert.equal(stLoss.dailyHistory[0].initialBalance, 100);
+  assert.equal(stLoss.dailyHistory[0].finalBalance, 92.8);
+  assert.equal(stLoss.dailyHistory[0].netLoss, 7.2);
 
-  // 3. Resetting in simulation mode must NOT pollute dailyHistory
+  // 3. Resetting again while empty must NOT create an empty duplicate record and keeps R$ 92.80
+  useAppStore.getState().resetHistory(GameType.BACCARAT);
+  assert.equal(useAppStore.getState().dailyHistory.length, 2);
+  assert.equal(useAppStore.getState().bankrollBaccarat.balance, 92.8);
+
+  // 4. Resetting in simulation mode must NOT pollute dailyHistory and preserves simulation balance
   useAppStore.setState((s) => ({
     ...s,
     isSimulationMode: true,
-    simulationHistoryBaccarat: [makeRound('sim1', 3000, true, 1, 1, 'P')]
+    simulationHistoryBaccarat: [makeRound('sim1', 3000, true, 1, 1, 'P')],
+    simulationBankrollBaccarat: {
+      ...s.simulationBankrollBaccarat,
+      initialBalance: 100,
+      balance: 92.8,
+      profit: -7.2
+    }
   }));
   useAppStore.getState().resetHistory(GameType.BACCARAT);
   assert.equal(useAppStore.getState().simulationHistoryBaccarat.length, 0);
-  assert.equal(useAppStore.getState().dailyHistory.length, 1);
+  assert.equal(useAppStore.getState().simulationBankrollBaccarat.balance, 92.8);
+  assert.equal(useAppStore.getState().dailyHistory.length, 2);
 });

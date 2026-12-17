@@ -550,10 +550,10 @@ export const DailyStatsHistoryPanel: React.FC = () => {
                 {/* Accordion Trigger */}
                 <div 
                   onClick={() => setExpandedRecordId(isExpanded ? null : record.id)}
-                  className="p-5 flex items-center justify-between cursor-pointer select-none"
+                  className="p-5 flex items-center justify-between gap-4 cursor-pointer select-none"
                 >
-                  <div className="flex items-center gap-4">
-                    <div className="flex flex-col">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-w-0 flex-1">
+                    <div className="flex flex-col shrink-0">
                       <span className="text-xs font-bold font-mono text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800 self-start uppercase">
                         {record.gameType === GameType.ROULETTE ? 'Roleta' : 'Baccarat'}
                       </span>
@@ -562,31 +562,31 @@ export const DailyStatsHistoryPanel: React.FC = () => {
                       </span>
                     </div>
 
-                    <div className="hidden sm:flex flex-col border-l border-slate-800 pl-4">
+                    <div className="hidden sm:flex flex-col border-l border-slate-800 pl-4 shrink-0">
                       <span className="text-[10px] font-mono text-slate-500 uppercase">Resultado Líquido</span>
                       <span className={`text-sm font-bold font-mono ${record.netProfit > 0 ? 'text-emerald-400' : record.netLoss > 0 ? 'text-rose-400' : 'text-slate-400'}`}>
                         {record.netProfit > 0 ? `+${record.netProfit.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}` : record.netLoss > 0 ? `-${record.netLoss.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}` : 'R$ 0,00'}
                       </span>
                     </div>
 
-                    <div className="hidden md:flex flex-col border-l border-slate-800 pl-4">
+                    <div className="hidden md:flex flex-col border-l border-slate-800 pl-4 shrink-0">
                       <span className="text-[10px] font-mono text-slate-500 uppercase">Banca</span>
                       <span className="text-xs text-slate-300 font-mono">
                         {record.initialBalance.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })} ➜ {record.finalBalance.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
                       </span>
                     </div>
 
-                    <div className="hidden lg:flex flex-col border-l border-slate-800 pl-4">
+                    <div className="hidden xl:flex flex-col border-l border-slate-800 pl-4 shrink-0">
                       <span className="text-[10px] font-mono text-slate-500 uppercase">Desempenho</span>
-                      <span className="text-xs text-slate-300">
+                      <span className="text-xs text-slate-300 whitespace-nowrap">
                         {record.winsCount}W - {record.lossesCount}L ({record.winPercentage}%)
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 shrink-0">
                     {record.notes && (
-                      <span className="text-[10px] bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded font-medium max-w-[120px] truncate hidden sm:inline-block">
+                      <span className="text-[10px] bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded font-medium whitespace-nowrap hidden sm:inline-block">
                         Com Observação
                       </span>
                     )}

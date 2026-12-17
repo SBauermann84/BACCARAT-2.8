@@ -28,6 +28,7 @@ export interface UnifiedCalibrationRequest {
   adaptiveSensitivity: AdaptiveSensitivity;
   isAdaptiveIAEnabled: boolean;
   autoEvolutionEnabled: boolean;
+  smartAdaptive3to6Enabled?: boolean;
   deletedSystemStrategyIds?: string[];
 }
 
@@ -53,6 +54,8 @@ function strategySignature(list: Strategy[]): string {
         p?.wins ?? 0,
         p?.losses ?? 0,
         p?.roi ?? 0,
+        p?.recentWinRate ?? 0,
+        p?.recentEntries ?? 0,
         p?.bestManagementMode ?? '',
         p?.bestManagementLabel ?? '',
         (s.management?.mode as string) ?? '',
@@ -100,6 +103,11 @@ function applySummaryPerformanceAndIdealMode(s: Strategy, sum: StrategyBaseSumma
       wins: sum.wins,
       losses: sum.losses,
       roi: sum.roi,
+      recentWinRate: sum.recentWinRate,
+      recentRoi: sum.recentRoi,
+      recentEntries: sum.recentEntries,
+      recentWins: sum.recentWins,
+      recentLosses: sum.recentLosses,
       maxDrawdown: sum.totalEntries > 0 ? Number((sum.losses * 1.2).toFixed(1)) : 0,
       bestManagementMode: sum.bestManagementMode,
       bestManagementLabel: sum.bestManagementLabel,
@@ -154,10 +162,10 @@ export function runUnifiedCalibration(req: UnifiedCalibrationRequest): UnifiedCa
 
   const prevById = new Map<string, Strategy>(safeStrategies.map((s) => [s.id, s]));
 
-  // 1. Re-mine Baccarat road & N-gram patterns over accumulated history (preserving manual pauses)
+  // 1. Re-mine Baccarat road & N-gram patterns over 100% of accumulated history (up to 20,000 rounds, preserving manual pauses)
   const minedPatterns = mineBaccaratPatterns(relevantHistory, minWinRate, {
-    maxWindow: Math.min(historyCount, 2000),
-    maxEvalRounds: Math.min(historyCount, 1000)
+    maxWindow: historyCount,
+    maxEvalRounds: historyCount
   });
   const minedStratsRaw = convertMinedPatternsToStrategies(minedPatterns).filter((ms) => !deletedSet.has(ms.id));
   const mergedMinedStrats: Strategy[] = minedStratsRaw.map((ms) => {
@@ -196,6 +204,7 @@ export function runUnifiedCalibration(req: UnifiedCalibrationRequest): UnifiedCa
   const adaptiveLogs: AdaptiveLog[] = [];
 
   // 2. Discover & calibrate Adaptive IA strategies across full accumulated history
+  const smartAdaptive3to6Enabled = req.smartAdaptive3to6Enabled === true;
   if (req.isAdaptiveIAEnabled) {
     const adaptiveRes = dynamicStrategyEngine.analyzeAndGenerateStrategies(
       relevantHistory,
@@ -205,7 +214,8 @@ export function runUnifiedCalibration(req: UnifiedCalibrationRequest): UnifiedCa
       minWinRate,
       req.adaptiveSensitivity || 'auto',
       minSamples,
-      relevantHistory.length
+      relevantHistory.length,
+      smartAdaptive3to6Enabled
     );
 
     const evolutionGate = Math.max(5, Math.min(5000, Math.round(minSamples || 1)));
@@ -244,7 +254,17 @@ export function runUnifiedCalibration(req: UnifiedCalibrationRequest): UnifiedCa
           const newWr = ns.performance?.winRate || 0;
           const newRoi = ns.performance?.roi || 0;
           const newTarget = normalizeEntryTarget(ns.rules?.predictedEntry);
-          if (isPerformanceUnderperforming(newTarget, newEntries, newWr, newRoi, minWinRate, evolutionGate)) {
+          const recentWr = ns.performance?.recentWinRate || 0;
+          const recentRoi = ns.performance?.recentRoi || 0;
+          const recentEntries = ns.performance?.recentEntries || 0;
+          const patLen = Number(ns.rules?.patternLength || ns.rules?.sequencePattern?.length || 0);
+          const hotRecentPass =
+            smartAdaptive3to6Enabled &&
+            recentEntries >= 3 &&
+            recentRoi > 0 &&
+            newWr >= 45 &&
+            recentWr >= Math.min(minWinRate, patLen >= 3 && patLen <= 4 ? 62 : 64);
+          if (!hotRecentPass && isPerformanceUnderperforming(newTarget, newEntries, newWr, newRoi, minWinRate, evolutionGate)) {
             return;
           }
         }
@@ -296,6 +316,7 @@ export function runUnifiedCalibration(req: UnifiedCalibrationRequest): UnifiedCa
     minWinRate,
     minSamples,
     autoEvolutionEnabled: req.autoEvolutionEnabled,
+    smartAdaptive3to6Enabled,
     deletedSystemStrategyIds: req.deletedSystemStrategyIds
   });
 

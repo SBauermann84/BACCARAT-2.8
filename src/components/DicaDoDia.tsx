@@ -42,11 +42,12 @@ export const DicaDoDia: React.FC<DicaDoDiaProps> = ({ bankroll, derivedStats }) 
   // Dynamic recommendations based on metrics
   const getGestaoTip = () => {
     if (winRate === 0) {
+      const suggestedChipBet = Math.max(1, Math.round(bankroll.balance * 0.01));
       return {
         title: lang === 'pt-BR' ? "Inicie com Cautela" : "Start with Caution",
         description: lang === 'pt-BR' 
-          ? `Nenhum resultado registrado nesta sessão. Recomendamos manter a aposta inicial em no máximo 1% a 2% do seu saldo total (R$ ${(bankroll.balance * 0.01).toFixed(2)}) para validar os sinais iniciais.`
-          : `No results registered in this session. We recommend keeping the initial bet at a maximum of 1% to 2% of your total balance ($ ${(bankroll.balance * 0.01).toFixed(2)}) to validate the initial signals.`,
+          ? `Nenhum resultado registrado nesta sessão. Recomendamos manter a aposta inicial em no máximo 1% a 2% do seu saldo total (R$ ${suggestedChipBet.toFixed(2)}) para validar os sinais iniciais.`
+          : `No results registered in this session. We recommend keeping the initial bet at a maximum of 1% to 2% of your total balance ($ ${suggestedChipBet.toFixed(2)}) to validate the initial signals.`,
         badge: lang === 'pt-BR' ? "Ajuste Recomendado" : "Recommended Adjustment",
         color: "text-amber-400",
         bg: "bg-amber-400/10",

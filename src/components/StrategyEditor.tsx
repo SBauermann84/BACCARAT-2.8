@@ -2756,9 +2756,15 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                   >
                     {!progressionMode && (
                       <option value="" disabled>
-                        Modo legado (Mão Fixa) · Selecione ou calibre nos 18 Modos IA...
+                        Modo legado (Mão Fixa) · Selecione ou calibre nos 24 Modos IA...
                       </option>
                     )}
+                    <option value={ManagementMode.TITAN_HIBRIDO}>★ Titan Híbrido (Kelly Turbo + Soros 3x Blindado)</option>
+                    <option value={ManagementMode.APEX_KELLY_SOROS}>★ Apex Kelly-Soros (Kelly Dinâmico + Soros 2x)</option>
+                    <option value={ManagementMode.SOBERANO_HIBRIDO}>★ Soberano Híbrido (Oscar Grid + Soros 3x Blindado)</option>
+                    <option value={ManagementMode.RELAMPAGO_HIBRIDO}>★ Relâmpago Híbrido (Paroli 3x + Fibonacci Blindado)</option>
+                    <option value={ManagementMode.FENIX_HIBRIDO}>★ Fênix Híbrido (1-3-2-6 + Cirúrgico 2L Blindado)</option>
+                    <option value={ManagementMode.AGUIA_DUPLA}>★ Águia Dupla (Soros 2x + Recuperação 2 Ganhos)</option>
                     <option value={ManagementMode.MARTINGALE}>Martingale (Dobra a cada perda)</option>
                     <option value={ManagementMode.SOROS}>Soros (Alavancagem nos lucros)</option>
                     <option value={ManagementMode.FIBONACCI}>Fibonacci (1, 1, 2, 3, 5, 8, 13...)</option>
@@ -2766,22 +2772,28 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                     <option value={ManagementMode.SISTEMA_2_GANHOS}>Sistema 2 Ganhos (Meta de 2 vitórias seguidas)</option>
                     <option value={ManagementMode.SISTEMA_2U_REC1}>Sistema 2U Rec 1 (Aposta 2U, recupera 1U)</option>
                     <option value={ManagementMode.D_ALEMBERT}>D'Alembert (+1 na perda, -1 no ganho)</option>
-                    <option value={ManagementMode.OSCARS_GRIND}>Oscar's Grind (+1 no ganho até +1U)</option>
+                    <option value={ManagementMode.OSCARS_GRIND}>★ Oscar's Grind Híbrido (Oscar + Cirúrgico)</option>
                     <option value={ManagementMode.LABOUCHERE}>Labouchère (Cancelamento de fila)</option>
-                    <option value={ManagementMode.REVERSE_MARTINGALE}>Reverse Martingale / Paroli (Dobra na vitória)</option>
-                    <option value={ManagementMode.SYSTEM_1326}>Sistema 1-3-2-6 (Sequência progressiva)</option>
+                    <option value={ManagementMode.REVERSE_MARTINGALE}>★ Reverse Martingale Híbrido (+ Fibonacci)</option>
+                    <option value={ManagementMode.SYSTEM_1326}>★ Sistema 1-3-2-6 Híbrido (+ Cirúrgico 2L)</option>
                     <option value={ManagementMode.KELLY_CRITERION}>Critério de Kelly (Fracional ótimo)</option>
                     <option value={ManagementMode.NIVEL_FIXO_RECUPERACAO}>Nível Fixo de Recuperação (Mão segura)</option>
-                    <option value={ManagementMode.STAR_2_2}>Star 2-2 (Equilíbrio moderado)</option>
-                    <option value={ManagementMode.STAR_2_0}>Star 2-0 (Recuperação agressiva)</option>
+                    <option value={ManagementMode.STAR_2_2}>Star 2-2 (Sobe já no 1º Loss)</option>
+                    <option value={ManagementMode.STAR_2_0}>Star 2-0 (5x 1U + Escala N6 + Alavancagem)</option>
                     <option value={ManagementMode.DUTCH}>Dutch (Alavancagem holandesa)</option>
                     <option value={ManagementMode.PADOVAN}>Padovan (Sequência plástica 1,1,1,2,2,3,4,5...)</option>
-                    <option value={ManagementMode.OSCAR_GRID_ULTIMATE}>Oscar Grid Ultimate (Modo Dinâmico 1–100)</option>
+                    <option value={ManagementMode.OSCAR_GRID_ULTIMATE}>★ Oscar Grid Ultimate Híbrido (1–100)</option>
                   </select>
 
                   {/* Informação explicativa sobre a progressão selecionada */}
                   <div className="bg-black/60 p-2.5 rounded-lg border border-white/5 text-[11px] text-white/60 leading-relaxed">
-                    {!progressionMode && "Configuração antiga apontava para Mão Fixa (removida). Ao salvar sem escolher manualmente, os testes dos 18 Modos IA definirão o modo ideal quando houver histórico suficiente."}
+                    {!progressionMode && "Configuração antiga apontava para Mão Fixa (removida). Ao salvar sem escolher manualmente, os testes dos 24 Modos IA definirão o modo ideal quando houver histórico suficiente."}
+                    {progressionMode === ManagementMode.TITAN_HIBRIDO && "Híbrido nº 1 em 20.000 sessões: acelera com Soros 3x no positivo e aciona recuperação cirúrgica blindada no déficit (com freio na 3ª perda seguida e escudo de Stop-Loss)."}
+                    {progressionMode === ManagementMode.APEX_KELLY_SOROS && "Híbrido equilibrado: aplica Soros 2x exato para a meta no lucro e ativa Kelly Dinâmico blindado por déficit abaixo do pico da sessão."}
+                    {progressionMode === ManagementMode.SOBERANO_HIBRIDO && "Híbrido de menor Stop-Loss (0,2% em 20.000 sessões): acelera Soros 3x [1x, 2x, 4x] no lucro e recua para a escada suave Oscar Grid blindada no déficit."}
+                    {progressionMode === ManagementMode.RELAMPAGO_HIBRIDO && "Híbrido ágil: acelera com Paroli 3x [1U→2U→3U] no pico da sessão e recupera suavemente com Fibonacci blindado (-2 degraus na vitória)."}
+                    {progressionMode === ManagementMode.FENIX_HIBRIDO && "Híbrido de lucro travado: usa ciclo 1-3-2-6 no positivo e recuperação cirúrgica com freio antecipado na 2ª perda seguida (95% → 72%)."}
+                    {progressionMode === ManagementMode.AGUIA_DUPLA && "Híbrido de recuperação fatiada: usa Soros 2x no lucro e divide a recuperação de déficit em 2 ganhos (55% no 1º tiro + fechamento no 2º tiro)."}
                     {progressionMode === ManagementMode.MARTINGALE && "Multiplica a unidade após cada perda para recuperar todo o montante e garantir 1 lucro base no primeiro acerto."}
                     {progressionMode === ManagementMode.SOROS && "Reinveste os lucros obtidos na rodada anterior para alavancar bancas rapidamente com risco limitado ao investimento inicial."}
                     {progressionMode === ManagementMode.FIBONACCI && "Avança um passo na sequência de Fibonacci (1,1,2,3,5,8...) em perdas e recua dois passos em vitórias."}
@@ -2789,17 +2801,17 @@ const StrategyEditor: React.FC<StrategyEditorProps> = ({ strategy, onSave, onCan
                     {progressionMode === ManagementMode.SISTEMA_2_GANHOS && "Foca em encerrar ciclos assim que conquistar duas vitórias consecutivas."}
                     {progressionMode === ManagementMode.SISTEMA_2U_REC1 && "Inicia com 2 unidades e adota recuperação suave de 1 unidade para mitigar drawdowns."}
                     {progressionMode === ManagementMode.D_ALEMBERT && "Aumenta 1 unidade a cada rodada perdida e reduz 1 unidade a cada rodada ganha."}
-                    {progressionMode === ManagementMode.OSCARS_GRIND && "Mantém a aposta em perdas e só aumenta 1 unidade após ganhos, buscando lucro de +1U por ciclo."}
+                    {progressionMode === ManagementMode.OSCARS_GRIND && "Oscar's Grind Híbrido: acelera Oscar [1U→2U→3U→4U] no lucro/pico e aciona recuperação cirúrgica blindada já desde o 1º Loss."}
                     {progressionMode === ManagementMode.LABOUCHERE && "Utiliza uma lista numérica somando as extremidades; risca números no acerto e adiciona a aposta no erro."}
-                    {progressionMode === ManagementMode.REVERSE_MARTINGALE && "Dobra a aposta apenas quando vence, aproveitando sequências vitoriosas e protegendo a banca em perdas."}
-                    {progressionMode === ManagementMode.SYSTEM_1326 && "Progressão de 4 etapas (1, 3, 2, 6 unidades) reiniciando após 4 vitórias ou qualquer perda."}
+                    {progressionMode === ManagementMode.REVERSE_MARTINGALE && "Martingale Reverso Híbrido: dobra nos ganhos no pico e entra em Fibonacci blindado já no 1º Loss."}
+                    {progressionMode === ManagementMode.SYSTEM_1326 && "Sistema 1-3-2-6 Híbrido: [1, 3, 2, 6] no lucro e recuperação cirúrgica antecipada já no 1º Loss."}
                     {progressionMode === ManagementMode.KELLY_CRITERION && "Calcula a proporção matemática ótima da banca com base na probabilidade de acerto e payout."}
                     {progressionMode === ManagementMode.NIVEL_FIXO_RECUPERACAO && "Trabalha com patamares fixos de recuperação sem explosão exponencial de fichas."}
-                    {progressionMode === ManagementMode.STAR_2_2 && "Sistema intermediário Star de 2 níveis com proteção de capital."}
-                    {progressionMode === ManagementMode.STAR_2_0 && "Sistema Star de transição rápida para recuperação dinâmica de perdas."}
+                    {progressionMode === ManagementMode.STAR_2_2 && "Recuperação escalonada desde o 1º Loss [1, 2, 2, 3, 4, 5...]; ao vencer num nível de perda, usa o lucro obtido (+50% suave) para alavancar e concluir a recuperação."}
+                    {progressionMode === ManagementMode.STAR_2_0 && "Recuperação em 5 perdas de 1U antes de escalar no Nível 6 [1, 1, 1, 1, 1, 1, 2, 3, 4, 5...]; ao vencer dentro dos níveis, reinveste o lucro (2x) para alavancar a recuperação."}
                     {progressionMode === ManagementMode.DUTCH && "Blocos de 3 apostas na progressão ímpar [1, 3, 5, 7, 9...]; avança se o bloco fechar negativo e reseta ao base no positivo."}
                     {progressionMode === ManagementMode.PADOVAN && "Sequência matemática de crescimento mais suave que Fibonacci (1, 1, 1, 2, 2, 3, 4, 5, 7, 9...)."}
-                    {progressionMode === ManagementMode.OSCAR_GRID_ULTIMATE && "Modo Dinâmico de 1 a 100 níveis [1,1,2,3,5,7,10...]: varia o nível conforme déficit/ganho líquido real e mantém o ciclo ativo mesmo positivo até reset explícito."}
+                    {progressionMode === ManagementMode.OSCAR_GRID_ULTIMATE && "Modo Híbrido Dinâmico (1–100): acelera Oscar [1U→2U→3U] no pico e escala a partir de >=2U na grade [1,2,3,5,7,10...] já no 1º Loss."}
                   </div>
                 </div>
               </div>

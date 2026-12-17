@@ -118,10 +118,10 @@ export const OscarGridUltimatePanel: React.FC<OscarGridUltimatePanelProps> = Rea
             </span>
           </div>
           <h3 className="text-base md:text-lg font-black text-white tracking-tight uppercase">
-            OSCAR GRID ULTIMATE — MODO DINÂMICO
+            OSCAR GRID ULTIMATE — MODO HÍBRIDO DINÂMICO
           </h3>
           <p className="text-xs text-white/55">
-            Progressão dinâmica em unidades (Nível 1 a 100) · Sem reset forçado ao positivar · Liquidação real Player, Banker (0,95:1) e Tie (8:1)
+            Híbrido em unidades (Nível 1 a 100 · Escada [1, 2, 3, 5, 7...]) · Sobe no 1º Loss e acelera [1U→2U→3U] no positivo · Liquidação real Player, Banker (0,95:1) e Tie (8:1)
           </p>
         </div>
 

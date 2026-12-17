@@ -1,4 +1,5 @@
-import { GameResult, Strategy, GameType, ManagementConfig, ManagementMode, RiskProfile, StrategyIdealModeSummary } from '../types';
+import { GameResult, Strategy, GameType, ManagementConfig, ManagementMode, RiskProfile, StrategyIdealModeSummary, EvolvedManagementMode, ManagementEvolutionLog } from '../types';
+import { evolveManagementModes } from './managementEvolutionEngine';
 import { checkWin, findMostProbableEntry } from './statsEngine';
 import { checkBaccaratPattern, evaluateBaccaratSequencePattern, normalizeBaccaratOutcome, strategyEngine, getCoveredNumbersForStrategy, evaluateCustomTriggers, calculateCoverage, calculateStrategyRepetition, calculatePerformance, calculateStrategyDelay } from './strategyEngine';
 import {
@@ -992,6 +993,12 @@ export interface ManagementModeSimResult {
   maxDrawdownPct: number;
   avgProfit: number;
   score: number;
+  fullHistoryScore?: number;
+  recentScore?: number;
+  recentAvgProfit?: number;
+  recentPositiveRate?: number;
+  recentWinRate10?: number;
+  sessionsSimulated?: number;
 }
 
 export interface StrategyBaseSummary {
@@ -1006,6 +1013,11 @@ export interface StrategyBaseSummary {
   totalEntries: number;
   wins: number;
   losses: number;
+  recentWinRate?: number;
+  recentRoi?: number;
+  recentEntries?: number;
+  recentWins?: number;
+  recentLosses?: number;
   targetLabel: string;
   bestManagementMode?: ManagementMode;
   bestManagementLabel?: string;
@@ -1036,10 +1048,14 @@ export interface ManagementComparisonOptions {
   sourceMode?: 'COMBINED' | 'CREATED_STRATEGIES' | 'AI_ONLY' | string;
   tableMinChip?: number;
   adaptToBankroll?: boolean;
+  entryPctOverride?: number;
   includePausedStrategies?: boolean;
   includeZeroEntrySummaries?: boolean;
   skipGlobalModeSimulation?: boolean;
   fastStrategyRanking?: boolean;
+  evolveManagement?: boolean;
+  existingEvolvedModes?: EvolvedManagementMode[];
+  hybridPositiveModes?: boolean;
 }
 
 export interface ManagementComparisonSummary {
@@ -1049,6 +1065,7 @@ export interface ManagementComparisonSummary {
   stopLoss50Amount: number;
   operationalProfile: BankrollOperationalProfile;
   signalsAnalyzed: number;
+  recentSignalsAnalyzed?: number;
   aiBaseWinRate: number;
   sessionsSimulated: number;
   historyCount: number;
@@ -1059,28 +1076,50 @@ export interface ManagementComparisonSummary {
   bestLowRiskMode: ManagementModeSimResult | null;
   strategySummaries: StrategyBaseSummary[];
   modes: ManagementModeSimResult[];
+  evolvedManagementModes?: EvolvedManagementMode[];
+  managementEvolutionLogs?: ManagementEvolutionLog[];
 }
 
 export const MANAGEMENT_MODE_LABELS: Record<ManagementMode, string> = {
   [ManagementMode.MARTINGALE]: 'Martingale',
-  [ManagementMode.SOROS]: 'Soros (Acumulação)',
+  [ManagementMode.SOROS]: 'Soros Híbrido (Soros + Cirúrgico)',
   [ManagementMode.FIBONACCI]: 'Fibonacci',
   [ManagementMode.CYCLIC]: 'Cíclico [1-2-4-8-16]',
   [ManagementMode.SISTEMA_2_GANHOS]: 'Sistema de 2 Ganhos',
   [ManagementMode.SISTEMA_2U_REC1]: 'Sistema +2U / Rec -1U',
   [ManagementMode.D_ALEMBERT]: "D'Alembert (+1 / -1)",
-  [ManagementMode.OSCARS_GRIND]: "Oscar's Grind",
+  [ManagementMode.OSCARS_GRIND]: "Oscar's Grind Híbrido (Oscar + Cirúrgico)",
   [ManagementMode.LABOUCHERE]: 'Labouchere',
-  [ManagementMode.REVERSE_MARTINGALE]: 'Martingale Reverso',
-  [ManagementMode.SYSTEM_1326]: 'Sistema 1-3-2-6',
+  [ManagementMode.REVERSE_MARTINGALE]: 'Martingale Reverso Híbrido (+ Fibonacci)',
+  [ManagementMode.SYSTEM_1326]: 'Sistema 1-3-2-6 Híbrido (+ Cirúrgico 2L)',
   [ManagementMode.KELLY_CRITERION]: 'Critério de Kelly',
   [ManagementMode.NIVEL_FIXO_RECUPERACAO]: 'NFR84 (Nível Fixo Rec.)',
   [ManagementMode.STAR_2_2]: 'Estrela 2-2 (Star 2-2)',
   [ManagementMode.STAR_2_0]: 'Estrela 2-0 (Star 2-0)',
   [ManagementMode.DUTCH]: 'Dutch (Holandesa)',
   [ManagementMode.PADOVAN]: 'Progressão Padovan',
-  [ManagementMode.OSCAR_GRID_ULTIMATE]: 'Oscar Grid Ultimate'
+  [ManagementMode.OSCAR_GRID_ULTIMATE]: 'Oscar Grid Ultimate Híbrido (1–100)',
+  [ManagementMode.TITAN_HIBRIDO]: 'Titan Híbrido (Kelly + Soros 3x)',
+  [ManagementMode.APEX_KELLY_SOROS]: 'Apex Kelly-Soros (Kelly + Soros 2x)',
+  [ManagementMode.SOBERANO_HIBRIDO]: 'Soberano Híbrido (Oscar Grid + Soros 3x)',
+  [ManagementMode.RELAMPAGO_HIBRIDO]: 'Relâmpago Híbrido (Paroli 3x + Fibonacci)',
+  [ManagementMode.FENIX_HIBRIDO]: 'Fênix Híbrido (1-3-2-6 + Cirúrgico 2L)',
+  [ManagementMode.AGUIA_DUPLA]: 'Águia Dupla (Soros 2x + 2 Ganhos)'
 };
+
+export function getManagementModeDisplayLabel(
+  mode: ManagementMode,
+  hybridPositive: boolean = true
+): string {
+  if (!hybridPositive) {
+    if (mode === ManagementMode.SOROS) return 'Soros (Acumulação)';
+    if (mode === ManagementMode.REVERSE_MARTINGALE) return 'Martingale Reverso';
+    if (mode === ManagementMode.SYSTEM_1326) return 'Sistema 1-3-2-6';
+    if (mode === ManagementMode.OSCARS_GRIND) return "Oscar's Grind";
+    if (mode === ManagementMode.OSCAR_GRID_ULTIMATE) return 'Oscar Grid Ultimate';
+  }
+  return MANAGEMENT_MODE_LABELS[mode] || mode;
+}
 
 interface AISignalOutcome {
   isWin: boolean;
@@ -1514,12 +1553,35 @@ function buildComparisonSignalStream(
         const wr = total > 0 ? Number(((c.wins / total) * 100).toFixed(1)) : 0;
         let netUnits = 0;
         let decisiveCount = 0;
-        for (const sig of sStream) {
+        const recentWindowCap = 25;
+        let recentWins = 0;
+        let recentLosses = 0;
+        let recentNetUnits = 0;
+        let recentDecisive = 0;
+
+        for (let idx = 0; idx < sStream.length; idx++) {
+          const sig = sStream[idx];
           if (sig.isPush) continue;
           decisiveCount++;
           netUnits += sig.isWin ? sig.payoutRatio : -1;
         }
+        // Compute trailing recent-shoe performance over the last 25 decisive entries of this strategy
+        for (let idx = sStream.length - 1; idx >= 0 && recentDecisive < recentWindowCap; idx--) {
+          const sig = sStream[idx];
+          if (sig.isPush) continue;
+          recentDecisive++;
+          if (sig.isWin) {
+            recentWins++;
+            recentNetUnits += sig.payoutRatio;
+          } else {
+            recentLosses++;
+            recentNetUnits -= 1;
+          }
+        }
+
         const roi = decisiveCount > 0 ? Number(((netUnits / decisiveCount) * 100).toFixed(1)) : 0;
+        const recentWinRate = recentDecisive > 0 ? Number(((recentWins / recentDecisive) * 100).toFixed(1)) : 0;
+        const recentRoi = recentDecisive > 0 ? Number(((recentNetUnits / recentDecisive) * 100).toFixed(1)) : 0;
 
         return {
           id: cs.id,
@@ -1533,6 +1595,11 @@ function buildComparisonSignalStream(
           totalEntries: total,
           wins: c.wins,
           losses: c.losses,
+          recentWinRate,
+          recentRoi,
+          recentEntries: recentDecisive,
+          recentWins,
+          recentLosses,
           targetLabel: cs.targetLabel
         };
       })
@@ -1580,44 +1647,48 @@ function buildComparisonSignalStream(
 const POSITIVE_CYCLE_MODES = new Set<ManagementMode>([
   ManagementMode.SOROS,
   ManagementMode.REVERSE_MARTINGALE,
-  ManagementMode.SYSTEM_1326
+  ManagementMode.SYSTEM_1326,
+  ManagementMode.OSCARS_GRIND,
+  ManagementMode.OSCAR_GRID_ULTIMATE
 ]);
 
 function snapBetToRealChip(rawBet: number, tableMinChip: number, maxBudget: number): number {
-  const safeMin = Math.max(0.01, Number(tableMinChip) || 0.01);
-  if (rawBet <= safeMin) return Number(safeMin.toFixed(2));
-  const step = safeMin >= 5 ? 5 : safeMin >= 2.5 ? 2.5 : safeMin >= 1 ? 1 : safeMin;
+  const safeMin = Math.max(1, Math.round(Number(tableMinChip) || 1));
+  if (rawBet <= safeMin) return safeMin;
+  const step = safeMin >= 5 ? 5 : 1;
   let snapped = Math.round(rawBet / step) * step;
   if (snapped < safeMin) snapped = safeMin;
   if (maxBudget > safeMin && snapped > maxBudget) {
     snapped = Math.max(safeMin, Math.floor(maxBudget / step) * step);
   }
-  return Number(snapped.toFixed(2));
+  return Math.round(snapped);
 }
 
 export function resolveBankrollOperationalProfile(
   bankrollAmount: number,
-  options?: Pick<ManagementComparisonOptions, 'tableMinChip' | 'adaptToBankroll'>
+  options?: Pick<ManagementComparisonOptions, 'tableMinChip' | 'adaptToBankroll' | 'entryPctOverride'>
 ): BankrollOperationalProfile {
   const safeBankroll = Math.max(10, Number(bankrollAmount) || 1000);
   const adaptToBankroll = options?.adaptToBankroll === true;
   const hasExplicitMinChip = options?.tableMinChip !== undefined && Number(options.tableMinChip) > 0;
   const tableMinChip = hasExplicitMinChip
-    ? Number(Math.max(0.10, Number(options!.tableMinChip)).toFixed(2))
-    : 0.01;
+    ? Math.max(1, Math.round(Number(options!.tableMinChip)))
+    : 1;
+  const rawEntryPctOverride = Number(options?.entryPctOverride);
+  const customEntryPct = Number.isFinite(rawEntryPctOverride) && rawEntryPctOverride >= 1
+    ? Math.max(1, Math.min(10, Math.round(rawEntryPctOverride)))
+    : 1;
 
   if (!adaptToBankroll) {
-    const rawInitial = Number((safeBankroll * 0.01).toFixed(2));
-    const initialBet = hasExplicitMinChip
-      ? snapBetToRealChip(rawInitial, tableMinChip, safeBankroll * 0.25)
-      : Math.max(0.01, rawInitial);
+    const rawInitial = Number((safeBankroll * (customEntryPct / 100)).toFixed(2));
+    const initialBet = snapBetToRealChip(rawInitial, tableMinChip, safeBankroll * 0.50);
     const effectiveEntryPct = Number(((initialBet / safeBankroll) * 100).toFixed(2));
     return {
       tierId: safeBankroll <= 150 ? 'micro' : safeBankroll < 500 ? 'low' : safeBankroll < 1000 ? 'mid' : safeBankroll < 5000 ? 'solid' : 'high',
-      tierLabel: 'Base Fixa 1%',
+      tierLabel: `Base Fixa ${customEntryPct}%`,
       adaptToBankroll: false,
-      tableMinChip: hasExplicitMinChip ? tableMinChip : initialBet,
-      entryPct: 1,
+      tableMinChip,
+      entryPct: customEntryPct,
       effectiveEntryPct,
       initialBet,
       targetPct: 10,
@@ -1641,7 +1712,7 @@ export function resolveBankrollOperationalProfile(
   if (safeBankroll <= 150) {
     tierId = 'micro';
     tierLabel = 'Micro Banca (Proteção Máxima)';
-    entryPct = 1.5;
+    entryPct = 1.0;
     targetPct = 15;
     stopLossPct = 35;
     maxRecoveryLevels = 4;
@@ -1649,7 +1720,7 @@ export function resolveBankrollOperationalProfile(
   } else if (safeBankroll < 500) {
     tierId = 'low';
     tierLabel = 'Banca Inicial (Controle Curto)';
-    entryPct = 1.2;
+    entryPct = 1.0;
     targetPct = 12;
     stopLossPct = 40;
     maxRecoveryLevels = 5;
@@ -1711,7 +1782,9 @@ function simulateModesForStream(
   safeBankroll: number,
   profile: BankrollOperationalProfile,
   numSessions: number,
-  maxStepsPerSession: number
+  maxStepsPerSession: number,
+  fullSequentialCoverage: boolean = false,
+  hybridPositiveModes: boolean = true
 ): ManagementModeSimResult[] {
   const allModes = Object.values(ManagementMode);
   const initialBet = profile.initialBet;
@@ -1720,16 +1793,20 @@ function simulateModesForStream(
   const stopLossAmount = profile.stopLossAmount;
 
   const modeResults: ManagementModeSimResult[] = allModes.map(mode => {
+    const isPosHybrid = POSITIVE_CYCLE_MODES.has(mode);
     const config: ManagementConfig & { initialBalance?: number } = {
       mode,
       profile: RiskProfile.MODERATE,
       initialBet,
       minChip: initialBet,
       minBet: minBetFloor,
-      levels: POSITIVE_CYCLE_MODES.has(mode) ? 3 : profile.maxRecoveryLevels,
+      levels: profile.maxRecoveryLevels,
       gameTarget: gameType,
-      keepAtMaxGale: POSITIVE_CYCLE_MODES.has(mode) ? true : profile.keepAtMaxGale,
-      initialBalance: safeBankroll
+      keepAtMaxGale: profile.keepAtMaxGale,
+      initialBalance: safeBankroll,
+      targetProfit: Math.max(initialBet, Number((targetAmount - safeBankroll).toFixed(2))),
+      stopLoss: Math.max(initialBet, Number((safeBankroll - stopLossAmount).toFixed(2))),
+      hybridPositiveEnabled: isPosHybrid
     };
 
     let hit10Count = 0;
@@ -1739,82 +1816,173 @@ function simulateModesForStream(
     let totalPeakLevels = 0;
     let worstDrawdownPct = 0;
     let totalSessionProfit = 0;
+    let effectiveSessions = 0;
 
-    for (let s = 0; s < numSessions; s++) {
-      const startOffset = Math.floor((s * stream.length) / numSessions) % stream.length;
-      let state = getInitialProgressionState(config, 1);
-      let balance = safeBankroll;
-      let peakBalance = safeBankroll;
-      let sessionPeakLevel = 0;
-      let reachedTarget = false;
-      let hitStopLoss = false;
+    if (fullSequentialCoverage && stream.length >= 20) {
+      let cursor = 0;
+      while (cursor < stream.length) {
+        let state = getInitialProgressionState(config, 1);
+        let balance = safeBankroll;
+        let peakBalance = safeBankroll;
+        let sessionPeakLevel = 0;
+        let reachedTarget = false;
+        let hitStopLoss = false;
+        let stepsInSession = 0;
 
-      for (let step = 0; step < maxStepsPerSession; step++) {
-        if (balance < minBetFloor) {
-          hitStopLoss = true;
-          break;
+        while (cursor < stream.length && stepsInSession < maxStepsPerSession) {
+          if (balance < minBetFloor) {
+            hitStopLoss = true;
+            break;
+          }
+          const sig = stream[cursor++];
+          if (sig.isPush) continue;
+          stepsInSession++;
+
+          const desiredBet = Math.max(minBetFloor, state.currentBetSize);
+          const stake = desiredBet <= balance ? desiredBet : Math.max(minBetFloor, Math.floor(balance));
+          const profit = sig.isWin ? stake * sig.payoutRatio : -stake;
+          balance = Math.round((balance + profit) * 100) / 100;
+
+          if (balance > peakBalance) peakBalance = balance;
+          const ddPct = peakBalance > 0 ? ((peakBalance - balance) / peakBalance) * 100 : 0;
+          if (ddPct > worstDrawdownPct) worstDrawdownPct = ddPct;
+
+          state = updateProgressionState(
+            state,
+            sig.isWin,
+            profit,
+            config,
+            1,
+            initialBet,
+            sig.payoutRatio
+          );
+
+          const lvl = state.currentLevel || 0;
+          if (lvl > sessionPeakLevel) sessionPeakLevel = lvl;
+          if (lvl > maxRecoveryLevel) maxRecoveryLevel = lvl;
+
+          if (balance >= targetAmount) {
+            reachedTarget = true;
+            break;
+          }
+          if (balance <= stopLossAmount || balance < minBetFloor) {
+            hitStopLoss = true;
+            break;
+          }
         }
-        const sig = stream[(startOffset + step) % stream.length];
-        if (sig.isPush) continue;
 
-        const desiredBet = Math.max(minBetFloor, state.currentBetSize);
-        const stake = Math.min(balance, desiredBet);
-        const profit = sig.isWin ? stake * sig.payoutRatio : -stake;
-        balance = Number((balance + profit).toFixed(2));
-
-        if (balance > peakBalance) peakBalance = balance;
-        const ddPct = peakBalance > 0 ? ((peakBalance - balance) / peakBalance) * 100 : 0;
-        if (ddPct > worstDrawdownPct) worstDrawdownPct = ddPct;
-
-        state = updateProgressionState(
-          state,
-          sig.isWin,
-          profit,
-          config,
-          1,
-          initialBet,
-          sig.payoutRatio
-        );
-
-        const lvl = state.currentLevel || 0;
-        if (lvl > sessionPeakLevel) sessionPeakLevel = lvl;
-        if (lvl > maxRecoveryLevel) maxRecoveryLevel = lvl;
-
-        if (balance >= targetAmount) {
-          reachedTarget = true;
-          break;
+        // Ignore tiny unclosed tail (< 5 hands) at the very end when at least 1 full session finished
+        if (stepsInSession === 0 || (!reachedTarget && !hitStopLoss && stepsInSession < 5 && effectiveSessions > 0)) {
+          continue;
         }
-        if (balance <= stopLossAmount || balance < minBetFloor) {
-          hitStopLoss = true;
-          break;
-        }
+
+        effectiveSessions++;
+        if (reachedTarget) hit10Count++;
+        if (hitStopLoss) hitStopLossCount++;
+        if (!hitStopLoss && balance > safeBankroll) positiveCount++;
+        totalPeakLevels += sessionPeakLevel;
+        totalSessionProfit += (balance - safeBankroll);
       }
-
-      if (reachedTarget) hit10Count++;
-      if (hitStopLoss) hitStopLossCount++;
-      if (!hitStopLoss && balance > safeBankroll) positiveCount++;
-      totalPeakLevels += sessionPeakLevel;
-      totalSessionProfit += (balance - safeBankroll);
     }
 
-    const winRate10 = Number(((hit10Count / numSessions) * 100).toFixed(1));
-    const stopLossRate = Number(((hitStopLossCount / numSessions) * 100).toFixed(1));
-    const positiveRate = Number(((positiveCount / numSessions) * 100).toFixed(1));
-    const avgPeakLevel = Number((totalPeakLevels / numSessions).toFixed(1));
-    const avgProfit = Number((totalSessionProfit / numSessions).toFixed(2));
+    // Fallback to multi-start sampling only when sequential pass yielded < 3 sessions (very small histories)
+    if (effectiveSessions < 3) {
+      hit10Count = 0;
+      hitStopLossCount = 0;
+      positiveCount = 0;
+      maxRecoveryLevel = 0;
+      totalPeakLevels = 0;
+      worstDrawdownPct = 0;
+      totalSessionProfit = 0;
+      effectiveSessions = numSessions;
+
+      for (let s = 0; s < numSessions; s++) {
+        const startOffset = Math.floor((s * stream.length) / numSessions) % stream.length;
+        let state = getInitialProgressionState(config, 1);
+        let balance = safeBankroll;
+        let peakBalance = safeBankroll;
+        let sessionPeakLevel = 0;
+        let reachedTarget = false;
+        let hitStopLoss = false;
+
+        for (let step = 0; step < maxStepsPerSession; step++) {
+          if (balance < minBetFloor) {
+            hitStopLoss = true;
+            break;
+          }
+          const sig = stream[(startOffset + step) % stream.length];
+          if (sig.isPush) continue;
+
+          const desiredBet = Math.max(minBetFloor, state.currentBetSize);
+          const stake = desiredBet <= balance ? desiredBet : Math.max(minBetFloor, Math.floor(balance));
+          const profit = sig.isWin ? stake * sig.payoutRatio : -stake;
+          balance = Math.round((balance + profit) * 100) / 100;
+
+          if (balance > peakBalance) peakBalance = balance;
+          const ddPct = peakBalance > 0 ? ((peakBalance - balance) / peakBalance) * 100 : 0;
+          if (ddPct > worstDrawdownPct) worstDrawdownPct = ddPct;
+
+          state = updateProgressionState(
+            state,
+            sig.isWin,
+            profit,
+            config,
+            1,
+            initialBet,
+            sig.payoutRatio
+          );
+
+          const lvl = state.currentLevel || 0;
+          if (lvl > sessionPeakLevel) sessionPeakLevel = lvl;
+          if (lvl > maxRecoveryLevel) maxRecoveryLevel = lvl;
+
+          if (balance >= targetAmount) {
+            reachedTarget = true;
+            break;
+          }
+          if (balance <= stopLossAmount || balance < minBetFloor) {
+            hitStopLoss = true;
+            break;
+          }
+        }
+
+        if (reachedTarget) hit10Count++;
+        if (hitStopLoss) hitStopLossCount++;
+        if (!hitStopLoss && balance > safeBankroll) positiveCount++;
+        totalPeakLevels += sessionPeakLevel;
+        totalSessionProfit += (balance - safeBankroll);
+      }
+    }
+
+    const winRate10 = Number(((hit10Count / effectiveSessions) * 100).toFixed(1));
+    const stopLossRate = Number(((hitStopLossCount / effectiveSessions) * 100).toFixed(1));
+    const positiveRate = Number(((positiveCount / effectiveSessions) * 100).toFixed(1));
+    const avgPeakLevel = Number((totalPeakLevels / effectiveSessions).toFixed(1));
+    const avgProfit = Number((totalSessionProfit / effectiveSessions).toFixed(2));
     const clampedDrawdownPct = Number(Math.min(100, worstDrawdownPct).toFixed(1));
 
+    const avgProfitPct = safeBankroll > 0
+      ? Math.max(-60, Math.min(60, (avgProfit / safeBankroll) * 100))
+      : 0;
+    const negativeProfitPenalty = avgProfit < 0
+      ? Math.min(25, Math.abs(avgProfitPct) * 0.9 + 4)
+      : 0;
+
+    // Fair composite score: values real profitability (ROI%), target completion, positive sessions,
+    // and capital preservation without artificially inflating flat/non-recovering modes.
     const score = Number((
-      (winRate10 * 0.55) +
-      (positiveRate * 0.45) -
+      (winRate10 * 0.45) +
+      (positiveRate * 0.35) +
+      (avgProfitPct * 1.45) -
       (stopLossRate * 0.85) -
       (clampedDrawdownPct * 0.15) -
-      (maxRecoveryLevel * 0.25)
+      (Math.min(12, avgPeakLevel) * 0.25) -
+      negativeProfitPenalty
     ).toFixed(2));
 
     return {
       mode,
-      label: MANAGEMENT_MODE_LABELS[mode] || mode,
+      label: getManagementModeDisplayLabel(mode, true),
       winRate10,
       stopLossRate,
       positiveRate,
@@ -1822,15 +1990,17 @@ function simulateModesForStream(
       avgPeakLevel,
       maxDrawdownPct: clampedDrawdownPct,
       avgProfit,
-      score
+      score,
+      fullHistoryScore: score,
+      sessionsSimulated: effectiveSessions
     };
   });
 
   modeResults.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
+    if (b.avgProfit !== a.avgProfit) return b.avgProfit - a.avgProfit;
     if (a.stopLossRate !== b.stopLossRate) return a.stopLossRate - b.stopLossRate;
-    if (b.winRate10 !== a.winRate10) return b.winRate10 - a.winRate10;
-    return b.avgProfit - a.avgProfit;
+    return b.winRate10 - a.winRate10;
   });
 
   return modeResults;
@@ -1858,7 +2028,8 @@ export function runManagementModesComparison(
     options?.includeZeroEntrySummaries === true
   );
 
-  // Rank ALL 18 management modes for EVERY pattern/strategy with >= 3 decisive entries
+  // Rank ALL 21 management modes for EVERY pattern/strategy with >= 3 decisive entries
+  const manyStrategies = strategySummaries.length > 20;
   const enrichedStrategySummaries: StrategyBaseSummary[] = strategySummaries.map(summary => {
     const rawStratStream = strategyStreams[summary.id] || [];
     const decisiveStratStream = rawStratStream.filter(s => !s.isPush);
@@ -1867,18 +2038,24 @@ export function runManagementModesComparison(
     }
 
     const sNumSessions = options?.fastStrategyRanking
-      ? Math.min(5, Math.max(3, decisiveStratStream.length))
-      : Math.min(12, Math.max(4, decisiveStratStream.length));
+      ? Math.min(4, Math.max(3, decisiveStratStream.length))
+      : manyStrategies
+        ? Math.min(4, Math.max(3, decisiveStratStream.length))
+        : Math.min(10, Math.max(4, decisiveStratStream.length));
     const sMaxSteps = options?.fastStrategyRanking
-      ? Math.min(70, Math.max(36, decisiveStratStream.length * 2))
-      : Math.min(140, Math.max(60, decisiveStratStream.length * 2));
+      ? Math.min(60, Math.max(36, decisiveStratStream.length * 2))
+      : manyStrategies
+        ? Math.min(45, Math.max(30, decisiveStratStream.length * 2))
+        : Math.min(120, Math.max(60, decisiveStratStream.length * 2));
     const stratModes = simulateModesForStream(
       decisiveStratStream,
       gameType,
       safeBankroll,
       operationalProfile,
       sNumSessions,
-      sMaxSteps
+      sMaxSteps,
+      false,
+      true
     );
     const topMode = stratModes[0];
     if (!topMode) return summary;
@@ -1931,16 +2108,79 @@ export function runManagementModesComparison(
   }
 
   const numSessions = Math.min(40, Math.max(10, decisiveSignals.length));
-  const maxStepsPerSession = Math.min(400, Math.max(180, decisiveSignals.length * 2));
+  const maxStepsPerSession = Math.min(500, Math.max(180, decisiveSignals.length * 2));
 
-  const modeResults = simulateModesForStream(
+  const hybridPositiveModes = options?.hybridPositiveModes !== false;
+
+  // Full sequential end-to-end replay across 100% of decisive signals (up to all 20,000 rounds)
+  const fullModeResults = simulateModesForStream(
     decisiveSignals,
     gameType,
     safeBankroll,
     operationalProfile,
     numSessions,
-    maxStepsPerSession
+    maxStepsPerSession,
+    true,
+    hybridPositiveModes
   );
+
+  // Adaptive recent-window momentum replay (last ~160 decisive signals) so newly inserted live results
+  // meaningfully shift the ranking instead of being diluted 1-in-20,000.
+  let recentSignalsAnalyzed = decisiveSignals.length;
+  let modeResults = fullModeResults;
+  if (decisiveSignals.length > 80) {
+    const recentWindowSize = Math.min(160, Math.max(48, Math.round(decisiveSignals.length * 0.12)));
+    const recentSlice = decisiveSignals.slice(-recentWindowSize);
+    recentSignalsAnalyzed = recentSlice.length;
+    const recentResults = simulateModesForStream(
+      recentSlice,
+      gameType,
+      safeBankroll,
+      operationalProfile,
+      Math.min(12, Math.max(4, Math.floor(recentSlice.length / 8))),
+      Math.min(160, Math.max(60, recentSlice.length)),
+      true,
+      hybridPositiveModes
+    );
+    const recentByMode = new Map(recentResults.map(r => [r.mode, r]));
+
+    modeResults = fullModeResults.map(m => {
+      const rec = recentByMode.get(m.mode);
+      if (!rec) return m;
+      const blendedScore = Number(((m.score * 0.60) + (rec.score * 0.40)).toFixed(2));
+      return {
+        ...m,
+        fullHistoryScore: m.score,
+        recentScore: rec.score,
+        recentAvgProfit: rec.avgProfit,
+        recentPositiveRate: rec.positiveRate,
+        recentWinRate10: rec.winRate10,
+        score: blendedScore
+      };
+    });
+
+    modeResults.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const aRec = a.recentAvgProfit ?? a.avgProfit;
+      const bRec = b.recentAvgProfit ?? b.avgProfit;
+      if (bRec !== aRec) return bRec - aRec;
+      if (b.avgProfit !== a.avgProfit) return b.avgProfit - a.avgProfit;
+      return a.stopLossRate - b.stopLossRate;
+    });
+  } else {
+    modeResults = fullModeResults.map(m => ({
+      ...m,
+      fullHistoryScore: m.score,
+      recentScore: m.score,
+      recentAvgProfit: m.avgProfit,
+      recentPositiveRate: m.positiveRate,
+      recentWinRate10: m.winRate10
+    }));
+  }
+
+  const avgRealSessions = modeResults.length > 0
+    ? Math.round(modeResults.reduce((acc, m) => acc + (m.sessionsSimulated || numSessions), 0) / modeResults.length)
+    : numSessions;
 
   const bestFor10Mode = [...modeResults].sort((a, b) => {
     if (b.winRate10 !== a.winRate10) return b.winRate10 - a.winRate10;
@@ -1954,6 +2194,18 @@ export function runManagementModesComparison(
     return b.positiveRate - a.positiveRate;
   })[0] || null;
 
+  const evolutionResult = options?.evolveManagement === true && decisiveSignals.length >= 12
+    ? evolveManagementModes({
+        signalStream: decisiveSignals,
+        bankrollAmount: safeBankroll,
+        targetProfit: Math.max(initialBet, Number((target10Amount - safeBankroll).toFixed(2))),
+        stopLoss: Math.max(initialBet, Number((safeBankroll - stopLoss50Amount).toFixed(2))),
+        minChip: operationalProfile.tableMinChip,
+        existingModes: options.existingEvolvedModes || [],
+        hybridPositiveOnly: true
+      })
+    : null;
+
   return {
     bankrollAmount: safeBankroll,
     initialBet,
@@ -1961,8 +2213,9 @@ export function runManagementModesComparison(
     stopLoss50Amount,
     operationalProfile,
     signalsAnalyzed: stream.length,
+    recentSignalsAnalyzed,
     aiBaseWinRate,
-    sessionsSimulated: numSessions,
+    sessionsSimulated: avgRealSessions,
     historyCount: history.length,
     sourceMode,
     sourceLabel,
@@ -1970,6 +2223,12 @@ export function runManagementModesComparison(
     bestFor10Mode,
     bestLowRiskMode,
     strategySummaries: enrichedStrategySummaries,
-    modes: modeResults
+    modes: modeResults,
+    ...(evolutionResult
+      ? {
+          evolvedManagementModes: evolutionResult.evolvedModes,
+          managementEvolutionLogs: evolutionResult.logs
+        }
+      : {})
   };
 }

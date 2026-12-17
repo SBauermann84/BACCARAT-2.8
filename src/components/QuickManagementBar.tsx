@@ -1,9 +1,23 @@
 import React from 'react';
-import { Shield, TrendingUp, DollarSign, Layers, Sliders, ChevronDown, Lock, Sparkles } from 'lucide-react';
+import { Shield, TrendingUp, DollarSign, Layers, Sliders, ChevronDown, ChevronUp, Eye, EyeOff, Lock, Sparkles } from 'lucide-react';
 import { Bankroll, ManagementConfig, ManagementMode, GameType } from '../types';
 import { ChipSelector } from './ChipSelector';
-import { getManagementLevelSummary } from '../engines/progressionEngine';
-import { AutoBestModeSyncStatus } from '../engines/autoManagementSync';
+import {
+  calculateMaxLevelsForBankrollShare,
+  getManagementLevelSummary,
+  snapBetToRegisteredChips
+} from '../engines/progressionEngine';
+import {
+  AutoBestModeSyncStatus,
+  MODES18_ADAPT_STORAGE_KEY,
+  MODES18_ENTRY_PCT_STORAGE_KEY,
+  MODES18_PARAMS_CHANGED_EVENT
+} from '../engines/autoManagementSync';
+import { safeStorage } from '../utils/safeStorage';
+import { useShallow } from 'zustand/react/shallow';
+import { useAppStore } from '../store/useAppStore';
+
+const LIVE_ENTRY_PCT_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 interface DecimalCommaInputProps {
   className?: string;
@@ -71,6 +85,7 @@ interface QuickManagementBarProps {
   } | null;
   autoSyncStatus?: AutoBestModeSyncStatus;
   isCycleZeroed?: boolean;
+  lastAdaptiveSwitchReason?: string | null;
 }
 
 export const QuickManagementBar: React.FC<QuickManagementBarProps> = React.memo(({
@@ -82,8 +97,27 @@ export const QuickManagementBar: React.FC<QuickManagementBarProps> = React.memo(
   onToggleAutoBestMode,
   rankedBestManagement,
   autoSyncStatus = 'disabled',
-  isCycleZeroed = true
+  isCycleZeroed = true,
+  lastAdaptiveSwitchReason = null
 }) => {
+  const { evolvedManagementModes, hybridPositiveModesEnabled } = useAppStore(
+    useShallow((state) => ({
+      evolvedManagementModes: state.evolvedManagementModes || [],
+      hybridPositiveModesEnabled: state.settings?.hybridPositiveModesEnabled !== false
+    }))
+  );
+
+  const [isEntryPctCollapsed, setIsEntryPctCollapsed] = React.useState<boolean>(() => {
+    return safeStorage.getItem('live_entry_pct_collapsed_v1') === 'true';
+  });
+
+  const toggleEntryPctCollapsed = React.useCallback(() => {
+    setIsEntryPctCollapsed((prev) => {
+      const next = !prev;
+      safeStorage.setItem('live_entry_pct_collapsed_v1', String(next));
+      return next;
+    });
+  }, []);
 
   return (
     <div className="backdrop-blur-md border rounded-2xl p-3 shadow-lg transition-all bg-[#111111]/90 border-[#c6a34f]/15">
@@ -165,13 +199,13 @@ export const QuickManagementBar: React.FC<QuickManagementBarProps> = React.memo(
                   <Shield size={14} />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <span className="text-[9px] text-red-500/80 uppercase font-black block leading-tight tracking-tight mb-1">
+                  <span className="text-[9px] text-red-500/80 uppercase font-black block leading-tight tracking-tight mb-1 truncate">
                     {bankroll.isCustomStopLoss ? 'Stop Loss (Manual)' : levelSummary.stopLossLabel}
                   </span>
-                  <div className="font-mono text-xs sm:text-sm font-black text-red-400 select-none tabular-nums" title={formattedStopLoss}>
+                  <div className="font-mono text-xs sm:text-sm font-black text-red-400 select-none tabular-nums truncate" title={formattedStopLoss}>
                     {formattedStopLoss}
                   </div>
-                  <span className="text-[9px] text-white/50 font-mono block leading-tight mt-0.5">
+                  <span className="text-[9px] text-white/50 font-mono block leading-tight mt-0.5 truncate">
                     Aposta {levelSummary.levelLabel}: {formattedLevelBet}
                   </span>
                 </div>
@@ -190,18 +224,18 @@ export const QuickManagementBar: React.FC<QuickManagementBarProps> = React.memo(
               <Sliders size={14} />
             </div>
             <div className="flex-1 min-w-0">
-              <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
-                <span className="text-[9px] text-white/40 uppercase font-bold block leading-none whitespace-nowrap">Modo de Gestão</span>
+              <div className="flex items-center justify-between gap-1.5 mb-1 h-5">
+                <span className="text-[9px] text-white/40 uppercase font-bold block leading-none truncate">Modo de Gestão</span>
                 {onToggleAutoBestMode && (
                   <button
                     type="button"
                     aria-pressed={autoBestModeEnabled}
-                    aria-label="Sincronizar automaticamente com 1º lugar dos 18 Modos IA em G0"
+                    aria-label="Sincronizar automaticamente com 1º lugar entre os 24 Modos e Modos IA Evoluídos mantendo o nível de recuperação"
                     onClick={() => onToggleAutoBestMode(!autoBestModeEnabled)}
                     title={
                       autoBestModeEnabled
-                        ? 'Auto 1º IA ativo: usa o 1º dos 18 Modos IA, trocando apenas quando o ciclo estiver zerado (G0).'
-                        : 'Ativar troca automática para o 1º dos 18 Modos IA (apenas em G0).'
+                        ? 'Auto 1º IA ativo: aplica e evolui automaticamente o melhor modo entre os 24 oficiais e os Modos IA Evoluídos, mantendo o nível de recuperação e o pico da sessão.'
+                        : 'Ativar troca e evolução automática para o 1º lugar entre os 24 Modos e Modos IA Evoluídos.'
                     }
                     className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-tight border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       autoBestModeEnabled
@@ -217,60 +251,126 @@ export const QuickManagementBar: React.FC<QuickManagementBarProps> = React.memo(
               <div className="relative">
                 {(() => {
                   const isValidMode = Object.values(ManagementMode).includes(management.mode);
+                  const activeEvolved = management.evolvedManagementDna && management.evolvedModeId
+                    ? evolvedManagementModes.find((m) => m.id === management.evolvedModeId)
+                    : null;
+                  const selectValue = management.evolvedManagementDna && management.evolvedModeId
+                    ? `evolved:${management.evolvedModeId}`
+                    : (isValidMode ? management.mode : '');
                   return (
                     <select
                       aria-label="Modo de Gestão"
-                      value={isValidMode ? management.mode : ''}
-                      onChange={(e) => updateManagement({ mode: e.target.value as ManagementMode })}
+                      value={selectValue}
+                      onChange={(e) => {
+                        const rawVal = e.target.value;
+                        if (rawVal.startsWith('evolved:')) {
+                          const targetId = rawVal.slice('evolved:'.length);
+                          const found = evolvedManagementModes.find((m) => m.id === targetId);
+                          if (found) {
+                            updateManagement({
+                              mode: ManagementMode.TITAN_HIBRIDO,
+                              evolvedModeId: found.id,
+                              evolvedModeName: found.name,
+                              evolvedManagementDna: found.dna
+                            });
+                          }
+                          return;
+                        }
+                        updateManagement({ mode: rawVal as ManagementMode });
+                      }}
                       className={`w-full bg-transparent border-none p-0 font-bold text-xs outline-none cursor-pointer focus:ring-0 pr-5 appearance-none font-sans uppercase tracking-tight ${
-                        isValidMode ? 'text-stone-100' : 'text-amber-300'
+                        management.evolvedManagementDna
+                          ? 'text-emerald-300'
+                          : isValidMode
+                            ? 'text-stone-100'
+                            : 'text-amber-300'
                       }`}
                     >
-                      {!isValidMode && (
+                      {!isValidMode && !management.evolvedManagementDna && (
                         <option value="" disabled className="bg-neutral-900 text-amber-300">
-                          Selecionar modo (18 Modos IA)...
+                          Selecionar modo (24 Modos IA)...
                         </option>
                       )}
+                      {management.evolvedManagementDna && management.evolvedModeId && !activeEvolved && (
+                        <option value={`evolved:${management.evolvedModeId}`} className="bg-neutral-900 text-emerald-300">
+                          {management.evolvedModeName || '🤖 Modo Evoluído IA'}
+                        </option>
+                      )}
+                      {evolvedManagementModes.length > 0 && (
+                        <optgroup label="🤖 Modos IA Criados & Evoluídos" className="bg-neutral-900 text-emerald-300">
+                          {evolvedManagementModes.map((em) => (
+                            <option key={em.id} value={`evolved:${em.id}`} className="bg-neutral-900 text-emerald-300">
+                              {em.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      <option value={ManagementMode.TITAN_HIBRIDO} className="bg-neutral-900 text-[#c6a34f]">★ Titan Híbrido (Kelly + Soros 3x)</option>
+                      <option value={ManagementMode.APEX_KELLY_SOROS} className="bg-neutral-900 text-[#c6a34f]">★ Apex Kelly-Soros (Kelly + Soros 2x)</option>
+                      <option value={ManagementMode.SOBERANO_HIBRIDO} className="bg-neutral-900 text-[#c6a34f]">★ Soberano Híbrido (Oscar Grid + Soros 3x)</option>
+                      <option value={ManagementMode.RELAMPAGO_HIBRIDO} className="bg-neutral-900 text-[#c6a34f]">★ Relâmpago Híbrido (Paroli 3x + Fibonacci)</option>
+                      <option value={ManagementMode.FENIX_HIBRIDO} className="bg-neutral-900 text-[#c6a34f]">★ Fênix Híbrido (1-3-2-6 + Cirúrgico 2L)</option>
+                      <option value={ManagementMode.AGUIA_DUPLA} className="bg-neutral-900 text-[#c6a34f]">★ Águia Dupla (Soros 2x + 2 Ganhos)</option>
                       <option value={ManagementMode.MARTINGALE} className="bg-neutral-900 text-stone-300">Martingale</option>
-                      <option value={ManagementMode.SOROS} className="bg-neutral-900 text-stone-300">Soros</option>
-                      <option value={ManagementMode.REVERSE_MARTINGALE} className="bg-neutral-900 text-stone-300">Martingale Reverso</option>
-                      <option value={ManagementMode.SYSTEM_1326} className="bg-neutral-900 text-stone-300">Sistema 1-3-2-6</option>
+                      <option value={ManagementMode.SOROS} className="bg-neutral-900 text-[#c6a34f]">
+                        ★ Soros Híbrido (Soros + Cirúrgico)
+                      </option>
+                      <option value={ManagementMode.REVERSE_MARTINGALE} className="bg-neutral-900 text-[#c6a34f]">
+                        ★ Martingale Reverso Híbrido (+ Fibonacci)
+                      </option>
+                      <option value={ManagementMode.SYSTEM_1326} className="bg-neutral-900 text-[#c6a34f]">
+                        ★ Sistema 1-3-2-6 Híbrido (+ Cirúrgico 2L)
+                      </option>
                       <option value={ManagementMode.FIBONACCI} className="bg-neutral-900 text-stone-300">Fibonacci</option>
                       <option value={ManagementMode.D_ALEMBERT} className="bg-neutral-900 text-stone-300">D'Alembert</option>
-                      <option value={ManagementMode.OSCARS_GRIND} className="bg-neutral-900 text-stone-300">Oscar's Grind</option>
+                      <option value={ManagementMode.OSCARS_GRIND} className="bg-neutral-900 text-[#c6a34f]">★ Oscar's Grind Híbrido (Oscar + Cirúrgico)</option>
                       <option value={ManagementMode.CYCLIC} className="bg-neutral-900 text-stone-300">Ciclos (Cyclic)</option>
                       <option value={ManagementMode.LABOUCHERE} className="bg-neutral-900 text-stone-300">Labouchere</option>
                       <option value={ManagementMode.KELLY_CRITERION} className="bg-neutral-900 text-stone-300">Critério de Kelly</option>
                       <option value={ManagementMode.SISTEMA_2_GANHOS} className="bg-neutral-900 text-stone-300">2 Ganhos</option>
                       <option value={ManagementMode.SISTEMA_2U_REC1} className="bg-neutral-900 text-stone-300">Sistema +2U / -1U</option>
                       <option value={ManagementMode.NIVEL_FIXO_RECUPERACAO} className="bg-neutral-900 text-stone-300">NFR84</option>
-                      <option value={ManagementMode.STAR_2_2} className="bg-neutral-900 text-stone-300">Star 2.2</option>
-                      <option value={ManagementMode.STAR_2_0} className="bg-neutral-900 text-stone-300">Star 2.0</option>
+                      <option value={ManagementMode.STAR_2_2} className="bg-neutral-900 text-stone-300">Star 2.2 (Sobe no 1º Loss)</option>
+                      <option value={ManagementMode.STAR_2_0} className="bg-neutral-900 text-stone-300">Star 2.0 (5x 1U + Escala N6)</option>
                       <option value={ManagementMode.DUTCH} className="bg-neutral-900 text-stone-300">Holandês</option>
                       <option value={ManagementMode.PADOVAN} className="bg-neutral-900 text-stone-300">Padovan</option>
-                      <option value={ManagementMode.OSCAR_GRID_ULTIMATE} className="bg-neutral-900 text-stone-300">Oscar Grid Ultimate (1–100)</option>
+                      <option value={ManagementMode.OSCAR_GRID_ULTIMATE} className="bg-neutral-900 text-[#c6a34f]">★ Oscar Grid Ultimate Híbrido (1–100)</option>
                     </select>
                   );
                 })()}
                 <ChevronDown size={12} className="text-white/40 absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
-              {autoBestModeEnabled && (
-                <div className="mt-1 text-[10px] leading-tight font-medium">
-                  {autoSyncStatus === 'deferred_mid_cycle' && rankedBestManagement ? (
-                    <span className="text-amber-300">
-                      Ciclo ativo · Aguardando G0 → {rankedBestManagement.label}
+              <div className="mt-1 h-4 text-[10px] leading-4 font-medium truncate">
+                {autoBestModeEnabled ? (
+                  autoSyncStatus === 'deferred_mid_cycle' && rankedBestManagement ? (
+                    <span className="text-amber-300" title={`Ciclo ativo · Próximo: ${rankedBestManagement.label}`}>
+                      Ciclo ativo · Próximo: {rankedBestManagement.label}
                     </span>
                   ) : autoSyncStatus === 'no_candidate' ? (
                     <span className="text-white/50">
                       Auto 1º IA ativo · Aguardando mín. 6 rodadas
                     </span>
+                  ) : autoSyncStatus === 'adaptive_failover' || lastAdaptiveSwitchReason ? (
+                    <span className="text-amber-300" title={lastAdaptiveSwitchReason || 'Troca adaptativa por proteção de banca'}>
+                      Adaptação IA ativa · {lastAdaptiveSwitchReason || 'Proteção de drawdown'}
+                    </span>
                   ) : (
                     <span className="text-emerald-400">
-                      1º dos 18 Modos IA · {isCycleZeroed ? 'G0 pronto' : 'Ciclo ativo'}
+                      {management.evolvedManagementDna
+                        ? `DNA IA · ${management.evolvedModeName || 'Evoluído'} · ${isCycleZeroed ? 'G0 pronto' : 'Recuperação contínua'}`
+                        : `1º dos 24+ Modos IA · ${isCycleZeroed ? 'G0 pronto' : 'Recuperação contínua'}`}
                     </span>
-                  )}
-                </div>
-              )}
+                  )
+                ) : management.evolvedManagementDna ? (
+                  <span className="text-emerald-300" title={management.evolvedModeName || 'Modo Evoluído IA'}>
+                    DNA IA ativo · {management.evolvedModeName || 'Modo Evoluído IA'}
+                  </span>
+                ) : (
+                  <span className="text-white/30">
+                    Modo manual selecionado
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -320,14 +420,106 @@ export const QuickManagementBar: React.FC<QuickManagementBarProps> = React.memo(
 
       </div>
 
-      {/* Selecionador de Fichas em Destaque */}
-      <div className="mt-3 pt-3 border-t border-white/10">
+      {/* Entrada Inicial por Percentual da Banca (1% a 10%) + Selecionador de Fichas */}
+      <div className="mt-3 pt-3 border-t border-white/10 space-y-2.5">
+        {(() => {
+          const refBalance = Math.max(10, Number(bankroll.initialBalance || bankroll.balance || 100));
+          const activeBaseBet = Math.max(1, Number(management.minChip || management.initialBet || 1));
+          const effectivePct = Number(((activeBaseBet / refBalance) * 100).toFixed(1));
+          return (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-white/55">
+                  Entrada Inicial (% da Banca · 1% a 10%)
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-mono tabular-nums text-[#c6a34f]">
+                    Atual: R$ {activeBaseBet.toFixed(2).replace('.', ',')} ({effectivePct}% de R$ {refBalance.toFixed(2).replace('.', ',')})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={toggleEntryPctCollapsed}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-bold text-zinc-300 hover:text-white transition-all cursor-pointer"
+                    title={isEntryPctCollapsed ? 'Exibir seleção de percentual (1% a 10%)' : 'Ocultar seleção de percentual (1% a 10%)'}
+                  >
+                    {isEntryPctCollapsed ? (
+                      <>
+                        <Eye size={12} className="text-[#c6a34f]" />
+                        <span>Exibir %</span>
+                        <ChevronDown size={12} className="text-[#c6a34f]" />
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff size={12} className="text-white/50" />
+                        <span>Ocultar %</span>
+                        <ChevronUp size={12} className="text-white/50" />
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+              {!isEntryPctCollapsed && (
+                <div className="grid grid-cols-5 sm:grid-cols-10 gap-1">
+                  {LIVE_ENTRY_PCT_OPTIONS.map((pct) => {
+                    const targetBet = snapBetToRegisteredChips(refBalance * (pct / 100), {
+                      isBaccarat: true,
+                      minChip: 1,
+                      minBet: 1,
+                      maxBet: Math.max(1, Math.floor(refBalance * 0.5)),
+                      rounding: 'nearest'
+                    });
+                    const isActive = Math.abs(activeBaseBet - targetBet) < 0.01 && Math.abs(effectivePct - pct) < 0.6;
+                    return (
+                      <button
+                        key={pct}
+                        type="button"
+                        title={`Iniciar com ${pct}% da banca = R$ ${targetBet.toFixed(2).replace('.', ',')} (em fichas registradas)`}
+                        onClick={() => {
+                          const nextConfig: ManagementConfig = {
+                            ...management,
+                            minChip: targetBet,
+                            initialBet: targetBet
+                          };
+                          const autoLevels = calculateMaxLevelsForBankrollShare(nextConfig, refBalance, 0.5, 1);
+                          updateManagement({
+                            minChip: targetBet,
+                            initialBet: targetBet,
+                            levels: autoLevels
+                          });
+                          safeStorage.setItem(MODES18_ENTRY_PCT_STORAGE_KEY, String(pct));
+                          safeStorage.setItem(MODES18_ADAPT_STORAGE_KEY, 'false');
+                          window.dispatchEvent(new Event(MODES18_PARAMS_CHANGED_EVENT));
+                        }}
+                        className={`px-1.5 py-1 rounded-lg text-[10px] font-bold font-mono tabular-nums transition-colors cursor-pointer border ${
+                          isActive
+                            ? 'bg-[#c6a34f] text-black border-[#c6a34f]'
+                            : 'bg-black/40 text-white/70 border-white/10 hover:text-white hover:border-[#c6a34f]/40'
+                        }`}
+                      >
+                        {pct}%
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         <ChipSelector
           currentValue={management.minChip || management.initialBet || 1.00}
           onSelectChip={(chipVal) => {
-            updateManagement({
+            const refBalance = Math.max(10, Number(bankroll.initialBalance || bankroll.balance || 100));
+            const nextConfig: ManagementConfig = {
+              ...management,
               minChip: chipVal,
               initialBet: chipVal
+            };
+            const autoLevels = calculateMaxLevelsForBankrollShare(nextConfig, refBalance, 0.5, 1);
+            updateManagement({
+              minChip: chipVal,
+              initialBet: chipVal,
+              levels: autoLevels
             });
           }}
           compact

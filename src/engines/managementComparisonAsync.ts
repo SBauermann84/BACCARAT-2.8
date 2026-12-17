@@ -15,17 +15,7 @@ import type {
   WorkerResponseMessage
 } from './managementComparison.worker';
 
-let sharedWorker: Worker | null = null;
-let workerFailed = false;
 let nextRequestId = 1;
-
-const pendingCallbacks = new Map<
-  number,
-  {
-    resolve: (res: any) => void;
-    reject: (err: Error) => void;
-  }
->();
 
 export function sanitizeStrategiesForWorker(strategies?: Strategy[]): Strategy[] {
   if (!Array.isArray(strategies) || strategies.length === 0) return [];
@@ -89,45 +79,211 @@ function sanitizeHistoryForWorker(history: GameResult[]): GameResult[] {
   return out;
 }
 
-function getOrCreateWorker(): Worker | null {
-  if (workerFailed || typeof Worker === 'undefined') return null;
-  if (sharedWorker) return sharedWorker;
+interface QueuedLaneJob<TResult> {
+  requestId: number;
+  buildMessage: () => ManagementComparisonWorkerRequest | UnifiedCalibrationWorkerRequest;
+  runFallback: () => TResult;
+  resolve: (res: TResult) => void;
+  reject: (err: Error) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+}
 
-  try {
-    sharedWorker = new Worker(
-      new URL('./managementComparison.worker.ts', import.meta.url),
-      { type: 'module' }
-    );
+/**
+ * Dedicated single-flight + latest-only coalescing Web Worker lane.
+ * Prevents 20,000-round jobs from piling up behind stale intermediate clicks:
+ * - Compare (`18 Modos IA`) and Calibrate (`Estratégias`) run in independent workers
+ *   so neither ever blocks the other.
+ * - At most ONE job is in flight per worker and at most ONE latest job waits in queue;
+ *   any superseded queued job is immediately dropped with AbortError before ever entering the worker.
+ */
+class LatestOnlyWorkerLane<TResult> {
+  private worker: Worker | null = null;
+  private failed = false;
+  private inFlight: QueuedLaneJob<TResult> | null = null;
+  private queued: QueuedLaneJob<TResult> | null = null;
 
-    sharedWorker.onmessage = (event: MessageEvent<WorkerResponseMessage>) => {
-      const { requestId, success, result, error } = event.data;
-      const pending = pendingCallbacks.get(requestId);
-      if (!pending) return;
-      pendingCallbacks.delete(requestId);
+  private getOrCreateWorker(): Worker | null {
+    if (this.failed || typeof Worker === 'undefined') return null;
+    if (this.worker) return this.worker;
 
-      if (success && result) {
-        pending.resolve(result);
-      } else {
-        pending.reject(new Error(error || 'Worker execution error'));
-      }
-    };
+    try {
+      const w = new Worker(
+        new URL('./managementComparison.worker.ts', import.meta.url),
+        { type: 'module' }
+      );
 
-    sharedWorker.onerror = () => {
-      workerFailed = true;
-      sharedWorker?.terminate();
-      sharedWorker = null;
-      pendingCallbacks.forEach((cb) => {
-        cb.reject(new Error('Worker failed, falling back to async main-thread execution'));
+      w.onmessage = (event: MessageEvent<WorkerResponseMessage>) => {
+        const { requestId, success, result, error } = event.data;
+        const active = this.inFlight;
+        if (!active || active.requestId !== requestId) {
+          this.flushNext();
+          return;
+        }
+        this.inFlight = null;
+        if (active.signal && active.onAbort) {
+          active.signal.removeEventListener('abort', active.onAbort);
+        }
+
+        if (!active.signal?.aborted) {
+          if (success && result) {
+            active.resolve(result as TResult);
+          } else {
+            active.reject(new Error(error || 'Worker execution error'));
+          }
+        }
+        this.flushNext();
+      };
+
+      w.onerror = () => {
+        this.failed = true;
+        this.worker?.terminate();
+        this.worker = null;
+
+        const failedInFlight = this.inFlight;
+        const failedQueued = this.queued;
+        this.inFlight = null;
+        this.queued = null;
+
+        if (failedInFlight) {
+          this.resolveWithFallback(failedInFlight);
+        }
+        if (failedQueued) {
+          this.resolveWithFallback(failedQueued);
+        }
+      };
+
+      this.worker = w;
+      return w;
+    } catch {
+      this.failed = true;
+      return null;
+    }
+  }
+
+  private resolveWithFallback(job: QueuedLaneJob<TResult>) {
+    if (job.signal && job.onAbort) {
+      job.signal.removeEventListener('abort', job.onAbort);
+    }
+    if (job.signal?.aborted) {
+      job.reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    try {
+      job.resolve(job.runFallback());
+    } catch (err) {
+      job.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  private flushNext() {
+    if (this.inFlight || !this.queued) return;
+    const next = this.queued;
+    this.queued = null;
+
+    if (next.signal?.aborted) {
+      if (next.onAbort) next.signal.removeEventListener('abort', next.onAbort);
+      next.reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+
+    const worker = this.getOrCreateWorker();
+    if (!worker) {
+      setTimeout(() => this.resolveWithFallback(next), 0);
+      return;
+    }
+
+    this.inFlight = next;
+    try {
+      worker.postMessage(next.buildMessage());
+    } catch {
+      this.inFlight = null;
+      this.resolveWithFallback(next);
+      this.flushNext();
+    }
+  }
+
+  enqueue(
+    buildMessage: (requestId: number) => ManagementComparisonWorkerRequest | UnifiedCalibrationWorkerRequest,
+    runFallback: () => TResult,
+    signal?: AbortSignal
+  ): Promise<TResult> {
+    if (signal?.aborted) {
+      return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    }
+
+    const worker = this.getOrCreateWorker();
+    if (!worker) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (signal?.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          try {
+            resolve(runFallback());
+          } catch (err) {
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        }, 0);
+
+        if (signal) {
+          signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true }
+          );
+        }
       });
-      pendingCallbacks.clear();
-    };
+    }
 
-    return sharedWorker;
-  } catch {
-    workerFailed = true;
-    return null;
+    const requestId = nextRequestId++;
+    return new Promise<TResult>((resolve, reject) => {
+      const job: QueuedLaneJob<TResult> = {
+        requestId,
+        buildMessage: () => buildMessage(requestId),
+        runFallback,
+        resolve,
+        reject,
+        signal
+      };
+
+      const onAbort = () => {
+        if (this.queued?.requestId === requestId) {
+          this.queued = null;
+          reject(new DOMException('Aborted', 'AbortError'));
+        } else if (this.inFlight?.requestId === requestId) {
+          // Reject caller immediately; worker completion handler will ignore stale result and flush latest queued job
+          reject(new DOMException('Aborted', 'AbortError'));
+        }
+      };
+      job.onAbort = onAbort;
+
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      // Drop any superseded queued job immediately so backlog NEVER builds up
+      if (this.queued) {
+        const stale = this.queued;
+        this.queued = null;
+        if (stale.signal && stale.onAbort) {
+          stale.signal.removeEventListener('abort', stale.onAbort);
+        }
+        stale.reject(new DOMException('Aborted', 'AbortError'));
+      }
+
+      this.queued = job;
+      this.flushNext();
+    });
   }
 }
+
+const compareLane = new LatestOnlyWorkerLane<ManagementComparisonSummary>();
+const calibrateLane = new LatestOnlyWorkerLane<UnifiedCalibrationResult>();
 
 export function runManagementModesComparisonAsync(
   history: GameResult[],
@@ -136,72 +292,8 @@ export function runManagementModesComparisonAsync(
   options?: ManagementComparisonOptions,
   signal?: AbortSignal
 ): Promise<ManagementComparisonSummary> {
-  if (signal?.aborted) {
-    return Promise.reject(new DOMException('Aborted', 'AbortError'));
-  }
-
-  const worker = getOrCreateWorker();
-  if (!worker) {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (signal?.aborted) {
-          reject(new DOMException('Aborted', 'AbortError'));
-          return;
-        }
-        try {
-          resolve(runManagementModesComparison(history, gameType, bankrollAmount, options));
-        } catch (err) {
-          reject(err instanceof Error ? err : new Error(String(err)));
-        }
-      }, 0);
-
-      if (signal) {
-        signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer);
-            reject(new DOMException('Aborted', 'AbortError'));
-          },
-          { once: true }
-        );
-      }
-    });
-  }
-
-  const requestId = nextRequestId++;
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      if (pendingCallbacks.has(requestId)) {
-        pendingCallbacks.delete(requestId);
-        reject(new DOMException('Aborted', 'AbortError'));
-      }
-    };
-
-    if (signal) {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    pendingCallbacks.set(requestId, {
-      resolve: (res) => {
-        signal?.removeEventListener('abort', onAbort);
-        resolve(res as ManagementComparisonSummary);
-      },
-      reject: (err) => {
-        signal?.removeEventListener('abort', onAbort);
-        if (workerFailed) {
-          try {
-            resolve(runManagementModesComparison(history, gameType, bankrollAmount, options));
-            return;
-          } catch (fallbackErr) {
-            reject(fallbackErr instanceof Error ? fallbackErr : err);
-            return;
-          }
-        }
-        reject(err);
-      }
-    });
-
-    const payload: ManagementComparisonWorkerRequest = {
+  return compareLane.enqueue(
+    (requestId) => ({
       kind: 'compare',
       requestId,
       history: sanitizeHistoryForWorker(history),
@@ -212,119 +304,37 @@ export function runManagementModesComparisonAsync(
         sourceMode: options?.sourceMode,
         tableMinChip: options?.tableMinChip,
         adaptToBankroll: options?.adaptToBankroll,
+        entryPctOverride: options?.entryPctOverride,
         includePausedStrategies: options?.includePausedStrategies,
-        includeZeroEntrySummaries: options?.includeZeroEntrySummaries
+        includeZeroEntrySummaries: options?.includeZeroEntrySummaries,
+        evolveManagement: options?.evolveManagement,
+        existingEvolvedModes: options?.existingEvolvedModes,
+        hybridPositiveModes: options?.hybridPositiveModes
       }
-    };
-
-    try {
-      worker.postMessage(payload);
-    } catch {
-      pendingCallbacks.delete(requestId);
-      signal?.removeEventListener('abort', onAbort);
-      try {
-        resolve(runManagementModesComparison(history, gameType, bankrollAmount, options));
-      } catch (err) {
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
-    }
-  });
+    }),
+    () => runManagementModesComparison(history, gameType, bankrollAmount, options),
+    signal
+  );
 }
 
 export function runUnifiedCalibrationAsync(
   req: UnifiedCalibrationRequest,
   signal?: AbortSignal
 ): Promise<UnifiedCalibrationResult> {
-  if (signal?.aborted) {
-    return Promise.reject(new DOMException('Aborted', 'AbortError'));
-  }
-
-  const worker = getOrCreateWorker();
-  if (!worker) {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (signal?.aborted) {
-          reject(new DOMException('Aborted', 'AbortError'));
-          return;
-        }
-        try {
-          resolve(runUnifiedCalibration(req));
-        } catch (err) {
-          reject(err instanceof Error ? err : new Error(String(err)));
-        }
-      }, 0);
-
-      if (signal) {
-        signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer);
-            reject(new DOMException('Aborted', 'AbortError'));
-          },
-          { once: true }
-        );
-      }
-    });
-  }
-
-  const requestId = nextRequestId++;
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      if (pendingCallbacks.has(requestId)) {
-        pendingCallbacks.delete(requestId);
-        reject(new DOMException('Aborted', 'AbortError'));
-      }
-    };
-
-    if (signal) {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    pendingCallbacks.set(requestId, {
-      resolve: (res) => {
-        signal?.removeEventListener('abort', onAbort);
-        resolve(res as UnifiedCalibrationResult);
-      },
-      reject: (err) => {
-        signal?.removeEventListener('abort', onAbort);
-        if (workerFailed) {
-          try {
-            resolve(runUnifiedCalibration(req));
-            return;
-          } catch (fallbackErr) {
-            reject(fallbackErr instanceof Error ? fallbackErr : err);
-            return;
-          }
-        }
-        reject(err);
-      }
-    });
-
-    const sanitizedReq: UnifiedCalibrationRequest = {
-      ...req,
-      history: sanitizeHistoryForWorker(req.history),
-      strategies: sanitizeStrategiesForWorker(req.strategies),
-      deletedSystemStrategyIds: Array.isArray(req.deletedSystemStrategyIds)
-        ? [...req.deletedSystemStrategyIds]
-        : []
-    };
-
-    const message: UnifiedCalibrationWorkerRequest = {
+  return calibrateLane.enqueue(
+    (requestId) => ({
       kind: 'calibrate',
       requestId,
-      payload: sanitizedReq
-    };
-
-    try {
-      worker.postMessage(message);
-    } catch {
-      pendingCallbacks.delete(requestId);
-      signal?.removeEventListener('abort', onAbort);
-      try {
-        resolve(runUnifiedCalibration(req));
-      } catch (err) {
-        reject(err instanceof Error ? err : new Error(String(err)));
+      payload: {
+        ...req,
+        history: sanitizeHistoryForWorker(req.history),
+        strategies: sanitizeStrategiesForWorker(req.strategies),
+        deletedSystemStrategyIds: Array.isArray(req.deletedSystemStrategyIds)
+          ? [...req.deletedSystemStrategyIds]
+          : []
       }
-    }
-  });
+    }),
+    () => runUnifiedCalibration(req),
+    signal
+  );
 }

@@ -44,12 +44,22 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
   const isRoulette = false;
 
   const modes = [
+    { id: ManagementMode.TITAN_HIBRIDO, label: '★ Titan Híbrido (Kelly + Soros 3x)', desc: '1º em 20.000 sessões: Soros 3x no lucro + recuperação cirúrgica blindada (freio na 3ª perda).' },
+    { id: ManagementMode.APEX_KELLY_SOROS, label: '★ Apex Kelly-Soros (Kelly + Soros 2x)', desc: 'Kelly dinâmico blindado no déficit + Soros 2x no lucro com alvo exato.' },
+    { id: ManagementMode.SOBERANO_HIBRIDO, label: '★ Soberano Híbrido (Oscar Grid + Soros 3x)', desc: 'Menor Stop-Loss em 20.000 sessões (0,2%): Soros 3x no lucro + escada Oscar Grid blindada.' },
+    { id: ManagementMode.RELAMPAGO_HIBRIDO, label: '★ Relâmpago Híbrido (Paroli 3x + Fibonacci)', desc: 'Paroli 3x (1U→2U→3U) no pico para sapatos quentes + Fibonacci suave (-2 no Win) no déficit.' },
+    { id: ManagementMode.FENIX_HIBRIDO, label: '★ Fênix Híbrido (1-3-2-6 + Cirúrgico 2L)', desc: 'Ciclo positivo 1-3-2-6 com lucro travado + recuperação cirúrgica com freio já na 2ª perda.' },
+    { id: ManagementMode.AGUIA_DUPLA, label: '★ Águia Dupla (Soros 2x + 2 Ganhos)', desc: 'Soros 2x no positivo + recuperação fatiada em 2 vitórias (55% no 1º tiro, fecha déficit +0,5U no 2º).' },
     { id: ManagementMode.MARTINGALE, label: 'Martingale (Original)', desc: 'Dobra 2x após perda a partir de 1U; reseta para 1U na vitória.' },
     { id: ManagementMode.STAR_2_2, label: 'Star 2.2', desc: 'Escala [1,1,2,2,3,4,5,7,9,12]U para 2 vitórias seguidas.' },
     { id: ManagementMode.STAR_2_0, label: 'Star 2.0', desc: 'Estágio 1 (1U com parlay) e Estágio 2 [1,2,3,4,5,7,9,12]U. Busca 2 vitórias seguidas.' },
     { id: ManagementMode.DUTCH, label: 'Gerenciamento Holandês', desc: 'Blocos de 3 apostas na escala [1,3,5,7,9,11...]U.' },
     { id: ManagementMode.PADOVAN, label: 'Sequência de Padovan', desc: 'Progressão suave [1,1,1,2,2,3,4,5,7,9,12...]U.' },
-    { id: ManagementMode.SOROS, label: 'Soros', desc: 'Alavancagem de lucros.' },
+    {
+      id: ManagementMode.SOROS,
+      label: '★ Soros Híbrido (Soros + Cirúrgico)',
+      desc: 'Soros no lucro/pico + recuperação cirúrgica blindada já desde o 1º Loss (freio 3L, teto 24%).'
+    },
     { id: ManagementMode.FIBONACCI, label: 'Fibonacci', desc: 'Progressão matemática suave.' },
     { id: ManagementMode.CYCLIC, label: 'Sistema de Ciclos (Cyclic)', desc: 'Ciclos sequenciais de multiplicadores.' },
     { id: ManagementMode.SISTEMA_2_GANHOS, label: 'Sistema 2 Ganhos', desc: 'Win 2 seguidas recua -1U | Loss +1U.' },
@@ -57,9 +67,17 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
     { id: ManagementMode.D_ALEMBERT, label: 'D\'Alembert', desc: 'Perda +1U | Ganho -1U.' },
     { id: ManagementMode.OSCARS_GRIND, label: 'Oscar\'s Grind', desc: 'Soma +1U no Win (limite +1U de ciclo) | Loss mantém.' },
     { id: ManagementMode.LABOUCHERE, label: 'Labouchere', desc: 'Soma pontas. Win elimina | Loss adiciona perda à lista.' },
-    { id: ManagementMode.REVERSE_MARTINGALE, label: 'Martingale Reverso', desc: 'Dobra no Win até limite de níveis | Loss reseta.' },
-    { id: ManagementMode.SYSTEM_1326, label: 'Sistema 1-3-2-6', desc: 'Ciclo positivo [1, 3, 2, 6] no Win | Loss reseta.' },
-    { id: ManagementMode.KELLY_CRITERION, label: 'Critério de Kelly', desc: 'Fração dinâmica (2%) baseada na banca atual.' },
+    {
+      id: ManagementMode.REVERSE_MARTINGALE,
+      label: '★ Martingale Reverso Híbrido (+ Fibonacci)',
+      desc: 'Parlay 2x no lucro/pico + escada Fibonacci blindada desde o 1º Loss (G1=2U, -2 no Win, teto 22%).'
+    },
+    {
+      id: ManagementMode.SYSTEM_1326,
+      label: '★ Sistema 1-3-2-6 Híbrido (+ Cirúrgico 2L)',
+      desc: 'Ciclo positivo [1, 3, 2, 6] no lucro/pico + recuperação cirúrgica desde o 1º Loss (freio na 2ª perda).'
+    },
+    { id: ManagementMode.KELLY_CRITERION, label: 'Critério de Kelly', desc: 'Fração dinâmica (2% base) com recuperação progressiva por % e déficit.' },
     { id: ManagementMode.NIVEL_FIXO_RECUPERACAO, label: 'NFR84', desc: 'Sobe nível no Loss. Mantém nível no Win se saldo for negativo. Reseta ao recuperar.' },
     { id: ManagementMode.OSCAR_GRID_ULTIMATE, label: 'Oscar Grid Ultimate (1–100)', desc: 'Modo Dinâmico até 100 níveis: variação proporcional ao déficit/ganho, sem reset automático.' }
   ];
@@ -136,14 +154,14 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
       example: 'Aposta R$ 10 (perde) -> Aposta R$ 30 (perde) -> Aposta R$ 50 (ganha). Reduz 1 unidade para a próxima aposta, indo para R$ 40.'
     },
     [ManagementMode.OSCARS_GRIND]: {
-      name: "Oscar's Grind (Moagem de Oscar)",
+      name: "Oscar's Grind Híbrido (Oscar + Cirúrgico)",
       risk: 'Baixo-Médio',
-      riskColor: 'text-green-400 bg-green-400/10 border-green-400/20',
-      objective: 'Obter lucro estável de exatamente 1 unidade por ciclo de jogo.',
-      howItWorks: 'O jogo é dividido em mini-ciclos focados em ganhar exatamente 1 unidade (+1U) de lucro líquido. Se você perder, o valor da aposta seguinte permanece IGUAL. Se ganhar, você aumenta o valor da aposta seguinte em exatamente 1 unidade (+1U), limitando o aumento para que o lucro final do ciclo não ultrapasse +1U.',
-      pros: 'Extremamente seguro contra sequências de perdas, pois as apostas não aumentam enquanto você estiver perdendo, apenas quando as vitórias começam.',
-      contras: 'Pode demorar muitas rodadas para encerrar um ciclo caso as vitórias fiquem muito dispersas, gerando sessões de moagem longas.',
-      example: 'Aposta R$ 10 (perde, ciclo: -10) -> Aposta R$ 10 (perde, ciclo: -20) -> Aposta R$ 10 (ganha, ciclo: -10) -> Aposta R$ 20 (ganha, ciclo: +10). Meta de +10 atingida, o ciclo fecha positivo e reinicia em R$ 10.'
+      riskColor: 'text-emerald-400 bg-emerald-400/10 border-emerald-400/20',
+      objective: 'Acelerar ciclos positivos de Oscar [1U → 2U → 3U → 4U] no pico e recuperar perdas imediatamente desde o 1º Loss.',
+      howItWorks: 'Em Modo Híbrido permanente: quando está no lucro/pico da sessão, sobe +1U por vitória [1U → 2U → 3U → 4U] para maximizar sequências positivas. Ao sofrer perda abaixo do pico, aciona imediatamente recuperação cirúrgica blindada sobre o déficit acumulado (com freio automático na 3ª perda e teto de 24% da banca).',
+      pros: 'Elimina o travamento em 1U nas perdas e aproveita sequências positivas com subida suave e risco controlado.',
+      contras: 'Exige recuperação ativa no déficit em vez de apostar sempre 1U fixo durante sequências negativas.',
+      example: 'No pico: 1U (ganha) → 2U (ganha) → 3U (ganha). Se perder 1U, sobe imediatamente para >= 2U na recuperação cirúrgica até retomar o pico.'
     },
     [ManagementMode.LABOUCHERE]: {
       name: 'Labouchere (Sistema de Cancelamento)',
@@ -196,24 +214,24 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
       example: 'Entrada Base R$ 10 (perde) -> G1 R$ 20 (perde) -> G2 R$ 30 (ganha, saldo negativo) -> Repete G2 R$ 30 (ganha, saldo recuperado!) -> Reseta para Entrada Base R$ 10.'
     },
     [ManagementMode.STAR_2_2]: {
-      name: 'Star 2.2',
+      name: 'Star 2.2 (Escala 1º Loss + Alavancagem Suave)',
       risk: 'Médio',
       riskColor: 'text-yellow-400 bg-yellow-400/10 border-yellow-400/20',
-      objective: 'Buscar vitórias duplas (2 acertos seguidos) em uma escala progressiva suave com trava de segurança.',
-      howItWorks: 'Utiliza uma sequência fixa de 10 degraus de unidades [1, 1, 2, 2, 3, 4, 5, 7, 9, 12]U (46U totais). Ao perder, avança 1 degrau. Ao obter o 1º acerto, ajusta a 2ª mão no mesmo degrau (1.5x) para travar o lucro. Ao obter a 2ª vitória seguida (Back-to-Back Win), o ciclo é concluído com lucro e reseta ao início.',
-      pros: 'Suporta sequências longas de oscilação com baixo consumo de banca e exige apenas 2 acertos seguidos em qualquer degrau para fechar o ciclo no positivo.',
-      contras: 'Necessita de 2 acertos consecutivos em algum momento do ciclo para concretizar o encerramento do ciclo.',
-      example: 'Aposta 1U (perde) -> Aposta 1U (perde) -> Aposta 2U (ganha 1ª mão) -> Aposta 3U (ganha 2ª mão consecutiva!). Ciclo vitorioso encerrado e reseta para 1U.'
+      objective: 'Escalar imediatamente a partir do 1º Loss e usar o lucro das vitórias nos níveis de perda para acelerar a recuperação.',
+      howItWorks: 'Não é progressão positiva no G0 (sem déficit mantém sempre 1U). Quando perde, sobe já no 1º Loss pela sequência [1, 2, 2, 3, 4, 5, 7, 9, 12...]U. Se obtiver vitória dentro de um nível de recuperação, utiliza +50% do lucro ganho para alavancar as próximas mãos até recuperar todo o saldo perdido e voltar ao 1U.',
+      pros: 'Responde já na primeira perda sem explosão agressiva e usa o próprio lucro das vitórias parciais para encurtar o tempo de recuperação.',
+      contras: 'Não alavanca quando está no lucro limpo (G0), priorizando estabilidade no topo da banca.',
+      example: 'Aposta 1U (perde) -> Sobe já para 2U (perde, déficit -3U) -> Aposta 2U (ganha +2U) -> Alavanca para 3U com o lucro ganho e recupera o ciclo para voltar a 1U.'
     },
     [ManagementMode.STAR_2_0]: {
-      name: 'Star 2.0',
+      name: 'Star 2.0 (5x 1U + Escala N6 + Alavancagem 2x)',
       risk: 'Médio-Alto',
       riskColor: 'text-orange-400 bg-orange-400/10 border-orange-400/20',
-      objective: 'Buscar duas vitórias consecutivas com transição dinâmica entre Estágio 1 (unidade de 1U) e Estágio 2 (recuperação).',
-      howItWorks: 'Dividido em dois Estágios. Estágio 1 usa apostas de 1U com parlay (dobra) no acerto. Se o déficit atingir 7U, passa para o Estágio 2. No Estágio 2, usa apostas progressivas [1, 2, 3, 4, 5, 7, 9, 12]U com parlay de 2x na vitória. Duas vitórias seguidas em qualquer momento zeram o déficit e resetam o ciclo para o Estágio 1.',
-      pros: 'Inicia com uma unidade cheia de 1U de forma simples e intuitiva, mantendo um teto de controle contra oscilação com transição para o Estágio 2.',
-      contras: 'Estágio 2 exige que se obtenha 2 vitórias consecutivas para liquidar o déficit acumulado.',
-      example: 'Estágio 1: aposta 1U (perde) -> aposta 1U (ganha 1ª) -> parlay de 2U (vence a 2ª, ciclo limpo!). Se o déficit acumulado passar de 7U, vai ao Estágio 2 e inicia apostando 1U.'
+      objective: 'Absorver 5 perdas iniciais em 1U antes de escalar no Nível 6, usando o lucro integral das vitórias para recuperar o déficit.',
+      howItWorks: 'Não multiplica no G0 limpo (fica em 1U). Repete 1U por 5 perdas seguidas (G0–G5) e começa a aumentar a partir do Nível 6 pela escada [1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 7, 9...]U. Sempre que vencer dentro de um nível de perda, reinveste o lucro obtido (2x) para alavancar a recuperação até zerar o déficit e retornar a 1U.',
+      pros: 'Suporta oscilações de até 5 perdas em mão mínima (1U) e recupera rápido assim que encaixa vitórias nos degraus.',
+      contras: 'Se acumular mais de 5 perdas consecutivas, entra na fase de escalada progressiva exigindo disciplina.',
+      example: '5 perdas em 1U (déficit -5U) -> Sobe no Nível 6 para 2U -> Ganha +2U (déficit -3U) -> Reinveste o lucro entrando com 4U para fechar a recuperação e voltar a 1U.'
     },
     [ManagementMode.DUTCH]: {
       name: 'Gerenciamento Holandês (Dutch System)',
@@ -236,14 +254,74 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
       example: 'Aposta 1U (perde) -> 1U (perde) -> 1U (perde) -> 2U (perde) -> 2U (perde) -> 3U (ganha!). O risco do aumento por derrota é extremamente baixo.'
     },
     [ManagementMode.OSCAR_GRID_ULTIMATE]: {
-      name: 'OSCAR GRID ULTIMATE — Modo Dinâmico (Bacará)',
+      name: 'OSCAR GRID ULTIMATE — Híbrido Dinâmico (1–100)',
       risk: 'Baixo-Médio',
       riskColor: 'text-emerald-400 bg-emerald-400/10 border-emerald-400/20',
-      objective: 'Progressão dinâmica de recuperação em até 100 níveis baseada no resultado líquido real do ciclo, sem reset forçado ao positivar.',
-      howItWorks: 'Controla exclusivamente a progressão em unidades na escada [1, 1, 2, 3, 5, 7, 10, 13, 17, 21...] até o Nível 100. Em LOSS, acumula o líquido negativo e avança dinamicamente (+1 ou +2 níveis quando o déficit superar 2x a mão atual). Em WIN com saldo ainda negativo, reduz o nível proporcionalmente à redução do déficit. Quando o saldo atinge ≥ 0, não força reset automático: passa para ATIVO / POSITIVO e ajusta o nível de forma controlada até comando explícito de RESET_CICLO. Em Push ou Sem Aposta (NB), nível e saldo permanecem intactos.',
-      pros: 'Adapta o ritmo de recuperação ao déficit real (respeitando Banker 0,95:1, Player 1:1 e Tie 8:1), preserva histórico integral de ciclos/operações e evita resets prematuros.',
-      contras: 'Exige definição clara de unidade-base e comando manual de novo ciclo quando desejar reiniciar a contagem.',
-      example: 'Sequência de perdas acumula déficit e escala dinamicamente; vitórias reduzem o nível proporcionalmente até atingir ATIVO / POSITIVO, mantendo o ciclo ativo até Reset explícito.'
+      objective: 'Combinar aceleração positiva Oscar [1U → 2U → 3U] no pico com recuperação dinâmica em até 100 níveis desde o 1º Loss.',
+      howItWorks: 'No lucro/pico da sessão, acelera em 3 degraus Oscar [1U → 2U → 3U → 1U]. Ao sofrer qualquer perda, ativa imediatamente o Nível 2 (2U+) na escada [1, 2, 3, 5, 7, 10, 13, 17, 21, 26...] até o Nível 100, avançando +1 ou +2 degraus conforme o déficit líquido real (Banker 0,95:1, Player 1:1 e Tie 8:1).',
+      pros: 'Une aceleração positiva controlada no lucro com recuperação ativa desde o 1º Loss, sem repetir 1U na perda.',
+      contras: 'Requer acompanhamento de unidade-base compatível com a banca.',
+      example: 'No pico: 1U → 2U → 3U. No 1º Loss: já sobe imediatamente para 2U (Nível 2) e escala conforme o déficit até zerar no G0.'
+    },
+    [ManagementMode.TITAN_HIBRIDO]: {
+      name: 'Titan Híbrido (Kelly Turbo + Soros 3x Blindado)',
+      risk: 'Baixo-Médio',
+      riskColor: 'text-emerald-400 bg-emerald-400/10 border-emerald-400/20',
+      objective: 'Alcançar a meta em poucas mãos (média ~7,3 mãos) combinando Soros 3x no positivo com recuperação cirúrgica blindada contra Stop-Loss.',
+      howItWorks: 'Inicia em 2% da banca (respeitando sua ficha base). No lucro ou pico da sessão, acelera com Soros 3x (1x → 2x → 3x ajustado exatamente ao que falta para a meta). Ao sofrer perda, aciona recuperação cirúrgica sobre o déficit real (100% na 1ª perda, 85% na 2ª e freio de 65% a partir da 3ª perda seguida), sempre com teto máximo de 26% da banca e escudo automático de Stop-Loss.',
+      pros: '1º colocado geral em 20.000 sessões simuladas (Score 37,65, maior ROI médio e líder absoluto mesmo em sapato frio de 44% WR), com drawdown médio controlado de 16,2%.',
+      contras: 'A recuperação rápida na 1ª e 2ª perdas exige disciplina para respeitar o escudo e o Stop-Loss da sessão.',
+      example: 'Banca R$ 100: entra R$ 2 (vence) → Soros R$ 4 (vence) → Soros R$ 6 (vence e bate +10% em 3 mãos!). Se perder R$ 2, entra R$ 5 para recuperar déficit + lucro e ativa freio automático se acumular 3 perdas seguidas.'
+    },
+    [ManagementMode.APEX_KELLY_SOROS]: {
+      name: 'Apex Kelly-Soros (Kelly Dinâmico Blindado + Soros 2x)',
+      risk: 'Baixo-Médio',
+      riskColor: 'text-emerald-400 bg-emerald-400/10 border-emerald-400/20',
+      objective: 'Equilibrar crescimento rápido via Soros 2x com a recuperação proporcional por déficit do Kelly Dinâmico e escudo de Stop-Loss.',
+      howItWorks: 'No lucro/pico da sessão, aplica Soros 2x inteligente (1x → 2x limitado ao valor restante da meta). Em déficit abaixo do pico da sessão, aciona o motor Kelly Dinâmico proporcional ao saldo atual e ao déficit acumulado (teto 30% da banca + escudo de Stop-Loss), reduzindo o nível gradualmente conforme recupera.',
+      pros: 'Top 3 geral em 20.000 sessões (Score 36,85, média de 9,8 mãos para meta) com transições muito suaves entre lucro e recuperação.',
+      contras: 'Em sequências muito longas de vitórias, realiza o lucro mais cedo (2 passos de Soros) em troca de menor exposição.',
+      example: 'Banca R$ 100: entra R$ 2 (vence) → Soros R$ 4 (vence, garante +R$ 6 e reinicia em R$ 2). Em perda, recalcula dinamicamente pelo Kelly Dinâmico sem jamais violar o teto do Stop-Loss.'
+    },
+    [ManagementMode.SOBERANO_HIBRIDO]: {
+      name: 'Soberano Híbrido (Oscar Grid Blindado + Soros 3x)',
+      risk: 'Baixo',
+      riskColor: 'text-emerald-400 bg-emerald-400/10 border-emerald-400/20',
+      objective: 'Proteção máxima de banca (menor taxa de Stop-Loss entre os 24 modos) aliada à aceleração Soros 3x nos momentos favoráveis.',
+      howItWorks: 'Começa na ficha base (1%). Quando está no ciclo limpo ou positivo, acelera com Soros 3x [1x, 2x, 4x]. Quando entra em déficit, troca automaticamente desde o 1º Loss para a escada Oscar Grid Dinâmico [1, 2, 3, 5, 7, 10...] (mínimo 2U já na 1ª perda) com teto de 25% da banca e escudo de Stop-Loss, eliminando explosões de aposta.',
+      pros: 'Menor taxa de Stop-Loss em 20.000 sessões com recuperação ativa imediata já a partir da 1ª perda e drawdown controlado.',
+      contras: 'Por priorizar preservação extrema de capital, leva algumas mãos a mais para encerrar ciclos após sequências de perdas.',
+      example: 'Banca R$ 100 (ficha R$ 1): no lucro faz 1 → 2 → 4 (alcança +7U arriscando apenas R$ 1). Se perder 1U, já entra no Nível 2 (R$ 2) da grade Oscar Grid (2, 3, 5...) até zerar o déficit.'
+    },
+    [ManagementMode.RELAMPAGO_HIBRIDO]: {
+      name: 'Relâmpago Híbrido (Paroli 3x + Fibonacci Blindado)',
+      risk: 'Baixo',
+      riskColor: 'text-emerald-400 bg-emerald-400/10 border-emerald-400/20',
+      objective: 'Acelerar sequências positivas curtas (padrões 3R–4R quentes) via Paroli 3x e recuperar com escada Fibonacci suave (-2 degraus na vitória).',
+      howItWorks: 'Inicia em 1,5% da banca. No pico da sessão, dispara Paroli 3x [1U → 2U → 3U] limitado exatamente ao que falta para a meta. Em déficit, entra na escada Fibonacci [1, 1, 2, 3, 5, 8, 13, 21] recuando 2 degraus a cada acerto, com teto máximo de 22% da banca e escudo de Stop-Loss.',
+      pros: 'Excelente controle de drawdown e velocidade em janelas quentes de padrões curtos 3R–4R sem escalada exponencial no vermelho.',
+      contras: 'Após sequências longas de derrotas, a escada Fibonacci requer 2 ou 3 vitórias para zerar o ciclo por completo.',
+      example: 'No pico: 1U (Win) → 2U (Win) → 3U (Win, fecha +6U arriscando apenas 1U). Em perda: escala 1U → 1U → 2U → 3U e recua 2 casas a cada acerto.'
+    },
+    [ManagementMode.FENIX_HIBRIDO]: {
+      name: 'Fênix Híbrido (1-3-2-6 Blindado + Cirúrgico 2L)',
+      risk: 'Baixo-Médio',
+      riskColor: 'text-emerald-400 bg-emerald-400/10 border-emerald-400/20',
+      objective: 'Garantir lucro travado no positivo com o ciclo 1-3-2-6 e acionar recuperação cirúrgica com freio antecipado já na 2ª perda consecutiva.',
+      howItWorks: 'Inicia em 2% da banca. No pico da sessão, roda o ciclo positivo [1U → 3U → 2U → 6U] limitado ao valor restante da meta (após 2 vitórias o lucro já fica protegido). Em déficit, calcula recuperação cirúrgica (95% na 1ª perda e freio de 72% já na 2ª perda seguida), com teto de 24% da banca e escudo de Stop-Loss.',
+      pros: 'Trava lucro mais cedo no positivo do que o Soros puro e freia perdas uma rodada antes do Titan Híbrido, reduzindo picos de exposição.',
+      contras: 'No 3º passo positivo reduz a mão para 2U para travar o ganho antes do passo final 6U.',
+      example: 'No lucro: 1U → 3U → 2U → 6U (mesmo perdendo no 3º passo ainda sai positivo). No déficit: recupera 95% na 1ª perda e ativa freio de 72% na 2ª.'
+    },
+    [ManagementMode.AGUIA_DUPLA]: {
+      name: 'Águia Dupla (Soros 2x + Recuperação em 2 Ganhos)',
+      risk: 'Baixo',
+      riskColor: 'text-emerald-400 bg-emerald-400/10 border-emerald-400/20',
+      objective: 'Evitar o peso de recuperar tudo em 1 único tiro dividindo o déficit em 2 vitórias controladas, enquanto acelera com Soros 2x no lucro.',
+      howItWorks: 'Inicia em 2% da banca. No pico, usa Soros 2x [1U → 2U] exato até a meta. No déficit, divide a recuperação em 2 tiros: 1º tiro busca ~55% do déficit acumulado; vencendo o 1º, o 2º tiro entra para liquidar o déficit restante + 0,5U de lucro líquido, com teto de 22% da banca e escudo de Stop-Loss.',
+      pros: 'Mãos de recuperação quase metade menores do que recuperação em 1 tiro, elevando muito a sobrevivência em sapatos alternados.',
+      contras: 'Precisa de 2 acertos (mesmo intercalados) para encerrar déficits maiores e retornar ao Soros 2x.',
+      example: 'Déficit de R$ 20: 1º tiro busca ~R$ 11; vencendo, déficit cai para R$ 9 e o 2º tiro fecha o restante + lucro e volta ao Soros 2x.'
     }
   };
 
@@ -345,9 +423,25 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
               </button>
             </div>
 
-            {!isValidConfigMode && (
+            {!isValidConfigMode && !config.evolvedManagementDna && (
               <div className="px-3.5 py-2.5 rounded-xl bg-amber-950/50 border border-amber-500/35 text-amber-200 text-xs leading-snug">
-                Configuração antiga detectada (<strong>Mão Fixa</strong> removida). Escolha abaixo um dos 18 modos ou veja o ideal para cada estratégia na aba <strong>18 Modos IA</strong>.
+                Configuração antiga detectada (<strong>Mão Fixa</strong> removida). Escolha abaixo um dos 24 modos ou veja o ideal para cada estratégia na aba <strong>24 Modos IA</strong>.
+              </div>
+            )}
+
+            {config.evolvedManagementDna && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-emerald-200 text-xs leading-snug flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong className="text-emerald-300">🤖 Modo IA Evoluído Ativo:</strong>{' '}
+                  {config.evolvedModeName || 'Gestão DNA IA'} (clique em qualquer modo abaixo para voltar aos modos padrão).
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onChange({ mode: ManagementMode.TITAN_HIBRIDO })}
+                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-bold uppercase text-white cursor-pointer"
+                >
+                  Voltar ao Titan
+                </button>
               </div>
             )}
 
@@ -359,22 +453,20 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
               }`}>
                 <div className="min-w-0 space-y-0.5">
                   <span className="text-[10px] text-[#c6a34f] font-black uppercase tracking-wider flex items-center gap-1.5">
-                    <Sparkles size={12} /> Auto · 1º Lugar dos 18 Modos IA (Somente em G0)
+                    <Sparkles size={12} /> Auto · 1º Lugar dos 24 Modos IA (Mantém Nível)
                   </span>
                   <span className="text-[10px] text-zinc-300 block leading-snug">
                     {autoBestModeEnabled
-                      ? autoSyncStatus === 'deferred_mid_cycle' && rankedBestManagement
-                        ? `Ciclo em andamento — aguardando retornar a G0 para trocar para ${rankedBestManagement.label}.`
-                        : rankedBestManagement
-                          ? `Sincronizado com ${rankedBestManagement.label} (${isCycleZeroed ? 'ciclo em G0' : 'aguardando G0'}).`
-                          : 'Ativo: usa o 1º colocado assim que houver mín. 6 rodadas.'
-                      : 'Quando ativado, seleciona sempre o 1º colocado do Ranking Automático apenas quando o ciclo estiver zerado (G0 / mão inicial).'}
+                      ? rankedBestManagement
+                        ? `Sincronizado com ${rankedBestManagement.label} (${isCycleZeroed ? 'ciclo em G0' : 'recuperação ativa preservando nível'}).`
+                        : 'Ativo: usa o 1º colocado assim que houver mín. 6 rodadas.'
+                      : 'Quando ativado, seleciona automaticamente o 1º colocado do Ranking Automático mantendo o nível de recuperação e o pico da sessão.'}
                   </span>
                 </div>
                 <button
                   type="button"
                   aria-pressed={autoBestModeEnabled}
-                  aria-label="Ativar modo automático pelo 1º dos 18 Modos IA"
+                  aria-label="Ativar modo automático pelo 1º dos 24 Modos IA"
                   onClick={() => onToggleAutoBestMode(!autoBestModeEnabled)}
                   className={`w-12 h-6 rounded-full p-1 transition-all cursor-pointer shrink-0 ${autoBestModeEnabled ? 'bg-[#c6a34f]' : 'bg-zinc-800'}`}
                 >
@@ -456,7 +548,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                </div>
 
                {/* Comportamento no Limite de Níveis */}
-               {config.mode !== ManagementMode.KELLY_CRITERION && (
+               {true && (
                  <div className="col-span-2 flex items-center justify-between p-3.5 rounded-2xl bg-black/25 border border-white/10">
                     <div>
                       <span className="text-[10px] text-zinc-100 font-bold uppercase block">

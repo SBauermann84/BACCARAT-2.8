@@ -147,7 +147,7 @@ test('runManagementModesComparison evaluates all 18 modes with 1% initial bet an
   assert.equal(summary.initialBet, 10);
   assert.equal(summary.target10Amount, 1100);
   assert.equal(summary.stopLoss50Amount, 500);
-  assert.equal(summary.modes.length, 18);
+  assert.equal(summary.modes.length, 24);
   assert.equal(summary.modes.length, Object.values(ManagementMode).length);
   assert.ok(!summary.modes.some((m) => (m.mode as string) === 'fixed'));
   assert.ok(summary.bestOverallMode !== null);
@@ -669,7 +669,7 @@ test('Incremental mineBaccaratPatterns, shared-snapshot findStrategySignalsSync,
   const tMine0 = Date.now();
   const mined = mineBaccaratPatterns(hist300, 50);
   const mineElapsed = Date.now() - tMine0;
-  assert.equal(mined.length, 13, 'All 13 mined candidate patterns should be evaluated');
+  assert.equal(mined.length, 22, 'All 22 mined candidate patterns should be evaluated');
   assert.ok(mineElapsed < 50, `Incremental mineBaccaratPatterns(300) should run fast, took ${mineElapsed}ms`);
 
   const allMinedStrats = getInitialMinedBaccaratStrategies();
@@ -1345,7 +1345,7 @@ test('runManagementModesComparison tests all 18 modes per active and paused patt
     sourceMode: 'CREATED_STRATEGIES'
   });
 
-  assert.equal(combinedWithPausedEvaluated.modes.length, 18, 'Global ranking must evaluate all 18 modes');
+  assert.equal(combinedWithPausedEvaluated.modes.length, 24, 'Global ranking must evaluate all 24 modes');
   assert.equal(
     combinedWithPausedEvaluated.signalsAnalyzed,
     combinedActiveOnly.signalsAnalyzed,
@@ -1378,7 +1378,7 @@ test('runManagementModesComparison tests all 18 modes per active and paused patt
     sourceMode: 'paused-bb-tie',
     includePausedStrategies: true
   });
-  assert.equal(pausedSpecific.modes.length, 18, 'Specific paused strategy comparison must evaluate all 18 modes');
+  assert.equal(pausedSpecific.modes.length, 24, 'Specific paused strategy comparison must evaluate all 24 modes');
   assert.equal(pausedSpecific.bestOverallMode?.mode, pausedSummary!.bestManagementMode);
 });
 

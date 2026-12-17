@@ -477,33 +477,33 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
               {/* Bead Plate */}
               <div className="lg:col-span-5 bg-zinc-950/80 p-3 rounded-2xl border border-white/5 space-y-2 overflow-hidden">
-                <div className="flex items-center justify-between text-xs font-black uppercase tracking-wider text-[#c6a34f]">
-                  <span>Bead Plate Completo</span>
-                  <span className="text-[10px] text-white/40 font-normal">{history.length} registradas</span>
+                <div className="flex items-center justify-between gap-2 h-5 text-xs font-black uppercase tracking-wider text-[#c6a34f]">
+                  <span className="truncate">Bead Plate Completo</span>
+                  <span className="text-[10px] text-white/40 font-normal whitespace-nowrap shrink-0">{history.length} registradas</span>
                 </div>
                 {renderBeadPlateGrid(13)}
               </div>
 
               {/* Big Road */}
               <div className="lg:col-span-7 bg-zinc-950/80 p-3 rounded-2xl border border-white/5 space-y-2 overflow-hidden">
-                <div className="flex items-center justify-between text-xs font-black uppercase tracking-wider text-[#c6a34f]">
-                  <span>Grande Estrada (Big Road)</span>
+                <div className="flex items-center justify-between gap-2 h-5 text-xs font-black uppercase tracking-wider text-[#c6a34f]">
+                  <span className="truncate">Grande Estrada (Big Road)</span>
                   {lastBigCell ? (
-                    <span className="flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-white/5 border border-white/10">
+                    <span className="flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-white/5 border border-white/10 whitespace-nowrap shrink-0">
                       <span className="text-white/60">Último:</span>
                       <span className={lastBigCell.winner === 'B' ? 'text-red-400 font-black' : 'text-blue-400 font-black'}>
                         {lastBigCell.winner === 'B' ? 'Banker' : 'Player'}
                       </span>
                     </span>
                   ) : pendingTiesAtStart > 0 ? (
-                    <span className="flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-white/5 border border-white/10">
+                    <span className="flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-white/5 border border-white/10 whitespace-nowrap shrink-0">
                       <span className="text-white/60">Último:</span>
                       <span className="text-emerald-400 font-black">
                         Tie{pendingTiesAtStart > 1 ? ` (×${pendingTiesAtStart})` : ''}
                       </span>
                     </span>
                   ) : (
-                    <span className="text-[10px] text-white/40 font-normal">Sequência Principal</span>
+                    <span className="text-[10px] text-white/40 font-normal whitespace-nowrap shrink-0">Sequência Principal</span>
                   )}
                 </div>
                 {renderBigRoadGrid(20)}
@@ -514,19 +514,19 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               {/* Big Eye Boy */}
               <div className="bg-zinc-950/80 p-3 rounded-2xl border border-white/5 space-y-2 overflow-hidden">
-                <div className="flex items-center justify-between text-[11px] font-black uppercase tracking-wider text-[#c6a34f]">
-                  <span className="flex items-center gap-1">
-                    <span className="w-2 h-2 rounded-full border-2 border-red-500 inline-block" />
-                    Olho Grande (Big Eye)
+                <div className="flex items-center justify-between gap-2 h-5 text-[11px] font-black uppercase tracking-wider text-[#c6a34f]">
+                  <span className="flex items-center gap-1 truncate">
+                    <span className="w-2 h-2 rounded-full border-2 border-red-500 inline-block shrink-0" />
+                    <span className="truncate">Olho Grande (Big Eye)</span>
                   </span>
                   {lastBigEyeCell ? (
-                    <span className="flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/5 border border-white/10">
+                    <span className="flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/5 border border-white/10 whitespace-nowrap shrink-0">
                       <span className={lastBigEyeCell.color === 'RED' ? 'text-red-400 font-black' : 'text-blue-400 font-black'}>
                         {lastBigEyeCell.color === 'RED' ? 'Vermelho' : 'Azul'}
                       </span>
                     </span>
                   ) : (
-                    <span className="text-[9px] text-white/40">Gap 1</span>
+                    <span className="text-[9px] text-white/40 whitespace-nowrap shrink-0">Gap 1</span>
                   )}
                 </div>
                 {renderDerivedRoadGrid(bigEyeGrid, 'bigeye', 14)}
@@ -534,19 +534,19 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
 
               {/* Small Road */}
               <div className="bg-zinc-950/80 p-3 rounded-2xl border border-white/5 space-y-2 overflow-hidden">
-                <div className="flex items-center justify-between text-[11px] font-black uppercase tracking-wider text-[#c6a34f]">
-                  <span className="flex items-center gap-1">
-                    <span className="w-2 h-2 rounded-full bg-red-500 inline-block" />
-                    Pequeno Caminho
+                <div className="flex items-center justify-between gap-2 h-5 text-[11px] font-black uppercase tracking-wider text-[#c6a34f]">
+                  <span className="flex items-center gap-1 truncate">
+                    <span className="w-2 h-2 rounded-full bg-red-500 inline-block shrink-0" />
+                    <span className="truncate">Pequeno Caminho</span>
                   </span>
                   {lastSmallCell ? (
-                    <span className="flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/5 border border-white/10">
+                    <span className="flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/5 border border-white/10 whitespace-nowrap shrink-0">
                       <span className={lastSmallCell.color === 'RED' ? 'text-red-400 font-black' : 'text-blue-400 font-black'}>
                         {lastSmallCell.color === 'RED' ? 'Vermelho' : 'Azul'}
                       </span>
                     </span>
                   ) : (
-                    <span className="text-[9px] text-white/40">Gap 2</span>
+                    <span className="text-[9px] text-white/40 whitespace-nowrap shrink-0">Gap 2</span>
                   )}
                 </div>
                 {renderDerivedRoadGrid(smallRoadGrid, 'small', 14)}
@@ -554,19 +554,19 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
 
               {/* Cockroach Road */}
               <div className="bg-zinc-950/80 p-3 rounded-2xl border border-white/5 space-y-2 overflow-hidden">
-                <div className="flex items-center justify-between text-[11px] font-black uppercase tracking-wider text-[#c6a34f]">
-                  <span className="flex items-center gap-1">
-                    <span className="text-red-500 font-bold leading-none text-xs">/</span>
-                    Cockroach Road
+                <div className="flex items-center justify-between gap-2 h-5 text-[11px] font-black uppercase tracking-wider text-[#c6a34f]">
+                  <span className="flex items-center gap-1 truncate">
+                    <span className="text-red-500 font-bold leading-none text-xs shrink-0">/</span>
+                    <span className="truncate">Cockroach Road</span>
                   </span>
                   {lastCockroachCell ? (
-                    <span className="flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/5 border border-white/10">
+                    <span className="flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/5 border border-white/10 whitespace-nowrap shrink-0">
                       <span className={lastCockroachCell.color === 'RED' ? 'text-red-400 font-black' : 'text-blue-400 font-black'}>
                         {lastCockroachCell.color === 'RED' ? 'Vermelho' : 'Azul'}
                       </span>
                     </span>
                   ) : (
-                    <span className="text-[9px] text-white/40">Gap 3</span>
+                    <span className="text-[9px] text-white/40 whitespace-nowrap shrink-0">Gap 3</span>
                   )}
                 </div>
                 {renderDerivedRoadGrid(cockroachGrid, 'cockroach', 14)}
@@ -648,7 +648,7 @@ export const BaccaratRoadmaps: React.FC<BaccaratRoadmapsProps> = React.memo(({ h
 
       {/* Footer Legend */}
       <div className="flex flex-wrap items-center justify-between gap-3 text-[11px] text-white/50 bg-white/[0.02] p-2.5 rounded-xl border border-white/5">
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
           <div className="flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full border-2 border-red-500" />
             <span className="text-white/80">Círculo Vazado = Olho Grande</span>

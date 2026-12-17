@@ -10,6 +10,7 @@ import {
   minedPatternNeedsRoads,
   BaccaratRoadSnapshot
 } from './baccaratPatternMiningEngine';
+import { strategyMeetsThresholds } from '../utils/strategyFilter';
 
 export interface StrategySignal {
   type: 'strong' | 'moderate';
@@ -31,7 +32,8 @@ export const strategyEngine = {
     history: GameResult[],
     gameType: GameType,
     minWinRate: number = 70,
-    minSamples?: number
+    minSamples?: number,
+    smartAdaptive3to6Enabled: boolean = false
   ): StrategySignal[] {
     if (history.length < 1) return [];
 
@@ -65,9 +67,24 @@ export const strategyEngine = {
 
       const perfEntries = strategy.performance?.totalEntries ?? ((strategy.performance?.wins || 0) + (strategy.performance?.losses || 0)) ?? 0;
       const perfWinRate = strategy.performance?.winRate ?? 0;
+      const patternLength = Number(enrichedRules?.patternLength ?? (Array.isArray(enrichedRules?.sequencePattern) ? enrichedRules.sequencePattern.length : 0)) || undefined;
 
       if (hasMinSamplesFilter) {
-        if (perfEntries < safeMinSamples || perfWinRate < safeMinWinRate) {
+        const passes = strategyMeetsThresholds(
+          {
+            winRate: perfWinRate,
+            totalEntries: perfEntries,
+            roi: strategy.performance?.roi,
+            recentWinRate: strategy.performance?.recentWinRate,
+            recentEntries: strategy.performance?.recentEntries,
+            recentRoi: strategy.performance?.recentRoi,
+            patternLength
+          },
+          safeMinWinRate,
+          safeMinSamples,
+          smartAdaptive3to6Enabled
+        );
+        if (!passes) {
           continue;
         }
       } else {

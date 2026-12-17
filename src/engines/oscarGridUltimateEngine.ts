@@ -16,13 +16,14 @@ export interface OscarGridLadderStep {
 
 const buildOscarGridLadder = (): number[] => {
   // 0-indexed array holding 1-indexed levels 1..100:
-  // BETS(1) = 1, BETS(2) = 1, for 3 <= n <= 100: BETS(n) = BETS(n-1) + ceil((n-2)/2)
+  // BETS(1) = 1, BETS(2) = 2 (ativa recuperação desde o 1º Loss), for 3 <= n <= 100: BETS(n) = BETS(n-1) + ceil((n-1)/2)
+  // [1, 2, 3, 5, 7, 10, 13, 17, 21, 26, 31, 37, 43, 50...]
   const seq: number[] = new Array(OSCAR_GRID_MAX_LEVEL);
   seq[0] = 1; // Level 1
-  seq[1] = 1; // Level 2
+  seq[1] = 2; // Level 2
   for (let level = 3; level <= OSCAR_GRID_MAX_LEVEL; level++) {
     const prev = seq[level - 2];
-    const inc = Math.ceil((level - 2) / 2);
+    const inc = Math.ceil((level - 1) / 2);
     seq[level - 1] = prev + inc;
   }
   return seq;
@@ -311,13 +312,22 @@ export const computeNextDynamicOscarLevel = (
     };
   }
 
-  // Cycle reached 0 or positive balance: DO NOT force auto-reset!
-  // Mark ATIVO / POSITIVO and adjust level in a controlled way (no abrupt forced reset or wild jump).
-  const stepDown = safeLevel >= 6 ? 2 : safeLevel > 1 ? 1 : 0;
-  const nextLevel = Math.max(OSCAR_GRID_MIN_LEVEL, safeLevel - stepDown);
+  // Cycle reached 0 or positive balance: DO NOT force auto-reset of SALDO_DO_CICLO!
+  if (safeSaldo < -EPS) {
+    // Recovery completed -> step down smoothly toward base while keeping SALDO_DO_CICLO intact
+    const stepDown = safeLevel >= 6 ? 2 : safeLevel > 1 ? 1 : 0;
+    const nextLevel = Math.max(OSCAR_GRID_MIN_LEVEL, safeLevel - stepDown);
+    return {
+      nextLevel,
+      nextSaldo: Math.abs(nextSaldo) < EPS ? 0 : nextSaldo,
+      nextStatus: 'ATIVO / POSITIVO'
+    };
+  }
 
+  // Hybrid positive Oscar leg when already at clean or positive balance: 1U (L1) -> 2U (L2) -> 3U (L3) -> 1U (L1)
+  const nextPositiveLevel = safeLevel === 1 ? 2 : safeLevel === 2 ? 3 : OSCAR_GRID_MIN_LEVEL;
   return {
-    nextLevel,
+    nextLevel: nextPositiveLevel,
     nextSaldo: Math.abs(nextSaldo) < EPS ? 0 : nextSaldo,
     nextStatus: 'ATIVO / POSITIVO'
   };

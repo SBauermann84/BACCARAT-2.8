@@ -57,6 +57,7 @@ export interface EvolutionPassInput {
   minWinRate: number;
   minSamples: number;
   autoEvolutionEnabled: boolean;
+  smartAdaptive3to6Enabled?: boolean;
   deletedSystemStrategyIds?: string[];
   now?: number;
 }
@@ -448,13 +449,39 @@ export function runAutoEvolutionAndSuggestions(input: EvolutionPassInput): Evolu
     minWinRate,
     minSamples,
     autoEvolutionEnabled,
+    smartAdaptive3to6Enabled = false,
     deletedSystemStrategyIds = [],
     now = Date.now()
   } = input;
 
   const evolutionGate = Math.max(5, Math.min(5000, Math.round(Number(minSamples) || 1)));
   const outcomesChrono = toChronologicalBaccaratOutcomes(history);
+  const hasRecentShoeWindow = outcomesChrono.length >= 24;
+  const recentChrono = hasRecentShoeWindow
+    ? outcomesChrono.slice(-(smartAdaptive3to6Enabled ? 120 : 48))
+    : outcomesChrono;
   const deletedSet = new Set(deletedSystemStrategyIds);
+
+  const isColdInRecentShoe = (recentEntries: number, recentWr: number, recentRoi: number): boolean =>
+    hasRecentShoeWindow && recentEntries >= 6 && recentWr < 44 && recentRoi < 0;
+
+  const isHotInRecentShoe = (
+    target: BaccaratEntryTarget | null,
+    recentEntries: number,
+    recentWr: number,
+    recentRoi: number,
+    overallWr: number,
+    patternLength?: number
+  ): boolean => {
+    if (!smartAdaptive3to6Enabled || !hasRecentShoeWindow) return false;
+    if (recentEntries < 3 || recentRoi <= 0) return false;
+    if (target === 'TIE') {
+      return recentWr >= Math.min(minWinRate, 20) && recentRoi > 0;
+    }
+    const isShortMedium = patternLength !== undefined && patternLength >= 3 && patternLength <= 4;
+    const minRecentWr = isShortMedium ? Math.min(minWinRate, 62) : Math.min(minWinRate, 64);
+    return recentWr >= minRecentWr && overallWr >= 45;
+  };
 
   const nextStrategies: Strategy[] = [];
   const logs: AdaptiveLog[] = [];
@@ -489,6 +516,9 @@ export function runAutoEvolutionAndSuggestions(input: EvolutionPassInput): Evolu
       const curInvert = Boolean(strat.rules?.invertTarget);
       const curDelay = normalizeDelayThreshold(strat.rules?.delayThreshold);
       const variants = evaluateSystemStrategyVariantsOnChrono(outcomesChrono, strat.id);
+      const recentVariants = hasRecentShoeWindow
+        ? evaluateSystemStrategyVariantsOnChrono(recentChrono, strat.id)
+        : variants;
 
       const curVariant =
         variants.find(
@@ -496,6 +526,12 @@ export function runAutoEvolutionAndSuggestions(input: EvolutionPassInput): Evolu
             v.invertTarget === curInvert &&
             (strat.id !== 'system-baccarat-delay' || v.delayThreshold === curDelay)
         ) || variants[0];
+      const curRecentVariant =
+        recentVariants.find(
+          (v) =>
+            v.invertTarget === curInvert &&
+            (strat.id !== 'system-baccarat-delay' || v.delayThreshold === curDelay)
+        ) || curVariant;
 
       const passingVariants = variants
         .filter((v) => doesPerformancePassThreshold('PLAYER', v.totalEntries, v.winRate, v.roi, minWinRate, evolutionGate))
@@ -506,18 +542,40 @@ export function runAutoEvolutionAndSuggestions(input: EvolutionPassInput): Evolu
           return b.totalEntries - a.totalEntries;
         });
 
+      const bestRecentPassing = hasRecentShoeWindow
+        ? recentVariants
+            .filter((v) => v.totalEntries >= 5 && v.winRate >= Math.max(56, minWinRate - 6) && v.roi > 0)
+            .sort((a, b) => {
+              if (b.winRate !== a.winRate) return b.winRate - a.winRate;
+              return b.roi - a.roi;
+            })[0]
+        : undefined;
+
       const bestPassing = passingVariants[0];
 
       if (strat.isActive) {
-        if (
+        const failedOverall = Boolean(
           curVariant &&
-          isPerformanceUnderperforming('PLAYER', curVariant.totalEntries, curVariant.winRate, curVariant.roi, minWinRate, evolutionGate)
-        ) {
+            isPerformanceUnderperforming('PLAYER', curVariant.totalEntries, curVariant.winRate, curVariant.roi, minWinRate, evolutionGate)
+        );
+        const failedRecentShoe = Boolean(
+          curRecentVariant &&
+            isColdInRecentShoe(curRecentVariant.totalEntries, curRecentVariant.winRate, curRecentVariant.roi)
+        );
+
+        if (failedOverall || failedRecentShoe) {
+          const chosenUpgrade = bestPassing || (failedRecentShoe ? bestRecentPassing : undefined);
           if (
-            bestPassing &&
-            (bestPassing.invertTarget !== curInvert ||
-              (strat.id === 'system-baccarat-delay' && bestPassing.delayThreshold !== curDelay))
+            chosenUpgrade &&
+            (chosenUpgrade.invertTarget !== curInvert ||
+              (strat.id === 'system-baccarat-delay' && chosenUpgrade.delayThreshold !== curDelay))
           ) {
+            const fullMatchingVariant =
+              variants.find(
+                (v) =>
+                  v.invertTarget === chosenUpgrade.invertTarget &&
+                  (strat.id !== 'system-baccarat-delay' || v.delayThreshold === chosenUpgrade.delayThreshold)
+              ) || chosenUpgrade;
             evolvedIds.push(strat.id);
             logs.push({
               id: `log-evo-sys-${strat.id}-${now}-${i}`,
@@ -525,9 +583,11 @@ export function runAutoEvolutionAndSuggestions(input: EvolutionPassInput): Evolu
               strategyId: strat.id,
               strategyName: strat.name,
               type: 'evolution',
-              description: `IA evoluiu "${strat.name}" para ${bestPassing.modeLabel}: ${curVariant.winRate}% (${curVariant.roi >= 0 ? '+' : ''}${curVariant.roi}%) → ${bestPassing.winRate}% (${bestPassing.roi >= 0 ? '+' : ''}${bestPassing.roi}% ROI).`,
+              description: failedRecentShoe && !failedOverall
+                ? `IA adaptou "${strat.name}" para ${chosenUpgrade.modeLabel} após queda no sapato atual (${curRecentVariant?.winRate}% recente → ${chosenUpgrade.winRate}%).`
+                : `IA evoluiu "${strat.name}" para ${chosenUpgrade.modeLabel}: ${curVariant.winRate}% (${curVariant.roi >= 0 ? '+' : ''}${curVariant.roi}%) → ${chosenUpgrade.winRate}% (${chosenUpgrade.roi >= 0 ? '+' : ''}${chosenUpgrade.roi}% ROI).`,
               oldWinRate: curVariant.winRate,
-              newWinRate: bestPassing.winRate
+              newWinRate: fullMatchingVariant.winRate
             });
 
             nextStrategies.push({
@@ -535,19 +595,19 @@ export function runAutoEvolutionAndSuggestions(input: EvolutionPassInput): Evolu
               isActive: true,
               rules: {
                 ...(strat.rules || {}),
-                invertTarget: bestPassing.invertTarget,
-                ...(strat.id === 'system-baccarat-delay' ? { delayThreshold: bestPassing.delayThreshold } : {}),
-                adaptiveModeLabel: bestPassing.modeLabel,
+                invertTarget: chosenUpgrade.invertTarget,
+                ...(strat.id === 'system-baccarat-delay' ? { delayThreshold: chosenUpgrade.delayThreshold } : {}),
+                adaptiveModeLabel: chosenUpgrade.modeLabel,
                 autoPausedByEvolution: false
               },
               performance: {
                 ...(strat.performance || { maxDrawdown: 0 }),
-                winRate: bestPassing.winRate,
-                totalEntries: bestPassing.totalEntries,
-                wins: bestPassing.wins,
-                losses: bestPassing.losses,
-                roi: bestPassing.roi,
-                maxDrawdown: Number((bestPassing.losses * 1.2).toFixed(1))
+                winRate: fullMatchingVariant.winRate,
+                totalEntries: fullMatchingVariant.totalEntries,
+                wins: fullMatchingVariant.wins,
+                losses: fullMatchingVariant.losses,
+                roi: fullMatchingVariant.roi,
+                maxDrawdown: Number((fullMatchingVariant.losses * 1.2).toFixed(1))
               }
             });
             continue;
@@ -561,7 +621,9 @@ export function runAutoEvolutionAndSuggestions(input: EvolutionPassInput): Evolu
             strategyId: strat.id,
             strategyName: strat.name,
             type: 'pruning',
-            description: `IA pausou automaticamente "${strat.name}" (${curVariant.winRate}% em ${curVariant.totalEntries} amostras · ROI ${curVariant.roi >= 0 ? '+' : ''}${curVariant.roi}% abaixo do corte ≥${minWinRate}%).`,
+            description: failedRecentShoe && !failedOverall
+              ? `IA pausou "${strat.name}" por sequência fria no sapato atual (${curRecentVariant?.winRate}% nas últimas ${curRecentVariant?.totalEntries} entradas).`
+              : `IA pausou automaticamente "${strat.name}" (${curVariant.winRate}% em ${curVariant.totalEntries} amostras · ROI ${curVariant.roi >= 0 ? '+' : ''}${curVariant.roi}% abaixo do corte ≥${minWinRate}%).`,
             oldWinRate: curVariant.winRate,
             newWinRate: curVariant.winRate
           });
@@ -630,17 +692,48 @@ export function runAutoEvolutionAndSuggestions(input: EvolutionPassInput): Evolu
         : undefined;
       const curTarget = normalizeEntryTarget(strat.rules?.predictedEntry) || 'BANKER';
 
-      if (isPerformanceUnderperforming(curTarget, totalEntries, winRate, roi, minWinRate, evolutionGate)) {
+      let failedRecentAdaptive = false;
+      let hotRecentAdaptive = false;
+      let recentSeqEvalsCache: SequenceTargetEvaluation[] | null = null;
+      if (hasRecentShoeWindow && seq && seq.length > 0) {
+        recentSeqEvalsCache = evaluateSequenceTargetsOnChrono(recentChrono, seq);
+        const curRecentSeq = recentSeqEvalsCache.find((ev) => ev.target === curTarget);
+        if (curRecentSeq) {
+          if (isColdInRecentShoe(curRecentSeq.totalEntries, curRecentSeq.winRate, curRecentSeq.roi)) {
+            failedRecentAdaptive = true;
+          } else if (isHotInRecentShoe(curTarget, curRecentSeq.totalEntries, curRecentSeq.winRate, curRecentSeq.roi, winRate, seq.length)) {
+            hotRecentAdaptive = true;
+          }
+        }
+      }
+
+      const overallUnderperforming = isPerformanceUnderperforming(curTarget, totalEntries, winRate, roi, minWinRate, evolutionGate);
+      if ((overallUnderperforming && !hotRecentAdaptive) || failedRecentAdaptive) {
         if (seq && seq.length > 0) {
           const seqKey = seq.map((x) => normalizeBaccaratOutcome(x)).join('-');
           const evaluations = evaluateSequenceTargetsOnChrono(outcomesChrono, seq);
           const passingAlts = evaluations
-            .filter(
-              (ev) =>
-                ev.target !== curTarget &&
-                doesPerformancePassThreshold(ev.target, ev.totalEntries, ev.winRate, ev.roi, minWinRate, evolutionGate)
-            )
+            .filter((ev) => {
+              if (ev.target === curTarget) return false;
+              if (doesPerformancePassThreshold(ev.target, ev.totalEntries, ev.winRate, ev.roi, minWinRate, evolutionGate)) {
+                return true;
+              }
+              if (smartAdaptive3to6Enabled && recentSeqEvalsCache) {
+                const recAlt = recentSeqEvalsCache.find((r) => r.target === ev.target);
+                if (recAlt && isHotInRecentShoe(ev.target, recAlt.totalEntries, recAlt.winRate, recAlt.roi, ev.winRate, seq.length)) {
+                  return true;
+                }
+              }
+              return false;
+            })
             .sort((a, b) => {
+              if (smartAdaptive3to6Enabled && recentSeqEvalsCache) {
+                const recA = recentSeqEvalsCache.find((r) => r.target === a.target);
+                const recB = recentSeqEvalsCache.find((r) => r.target === b.target);
+                const scoreA = (recA?.winRate ?? a.winRate) * 0.65 + a.winRate * 0.35;
+                const scoreB = (recB?.winRate ?? b.winRate) * 0.65 + b.winRate * 0.35;
+                if (scoreB !== scoreA) return scoreB - scoreA;
+              }
               if (b.winRate !== a.winRate) return b.winRate - a.winRate;
               return b.roi - a.roi;
             });

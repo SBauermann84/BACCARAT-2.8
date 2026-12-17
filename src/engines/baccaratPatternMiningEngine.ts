@@ -296,6 +296,177 @@ const CANDIDATE_PATTERNS: CandidatePatternSpec[] = [
       }
       return null;
     }
+  },
+  // 8. ANTI-DRAGON / REVERSÃO DE SEQUÊNCIA LONGA (4+ SEGUIDOS)
+  {
+    id: 'bigroad_dragon_break_banker',
+    nameTemplate: 'Grande Estrada: Quebra de Dragão Banker (4+ → Corte Player)',
+    roadSource: 'big_road',
+    roadSourceLabel: 'Grande Estrada',
+    description: 'Detecta exaustão de Dragão Banker (4 ou mais Bankers consecutivos) em sapatilhas de corte e projeta reversão para Player.',
+    evaluator: (subHist) => {
+      if (subHist.length < 4) return null;
+      const recent = subHist.slice(-4).map(h => parseBaccaratResult(h.result));
+      if (recent.every(r => r === 'B')) return 'PLAYER';
+      return null;
+    }
+  },
+  {
+    id: 'bigroad_dragon_break_player',
+    nameTemplate: 'Grande Estrada: Quebra de Dragão Player (4+ → Corte Banker)',
+    roadSource: 'big_road',
+    roadSourceLabel: 'Grande Estrada',
+    description: 'Detecta exaustão de Dragão Player (4 ou mais Players consecutivos) em sapatilhas de corte e projeta reversão para Banker.',
+    evaluator: (subHist) => {
+      if (subHist.length < 4) return null;
+      const recent = subHist.slice(-4).map(h => parseBaccaratResult(h.result));
+      if (recent.every(r => r === 'P')) return 'BANKER';
+      return null;
+    }
+  },
+  // 9. ESTRADAS DERIVADAS AZUIS (RUPTURA / MESA PICOTADA)
+  {
+    id: 'smallroad_blue_break',
+    nameTemplate: 'Pequeno Caminho: Pontos Azuis de Ruptura (Inversão)',
+    roadSource: 'small_road',
+    roadSourceLabel: 'Pequeno Caminho',
+    description: 'Detecta 2 ou mais pontos azuis seguidos no Pequeno Caminho (Gap 2), projetando quebra do último lado vencedor.',
+    needsRoads: true,
+    evaluator: (subHist, _br, _be, smallRoad) => {
+      if (smallRoad.length < 2) return null;
+      const lastTwo = smallRoad.slice(-2);
+      if (lastTwo.every(s => s === 'BLUE')) {
+        for (let k = subHist.length - 1; k >= 0; k--) {
+          const r = parseBaccaratResult(subHist[k]?.result);
+          if (r === 'B') return 'PLAYER';
+          if (r === 'P') return 'BANKER';
+        }
+      }
+      return null;
+    }
+  },
+  {
+    id: 'cockroach_blue_bar',
+    nameTemplate: 'Cockroach Road: Barras Azuis de Ruptura (Inversão)',
+    roadSource: 'cockroach',
+    roadSourceLabel: 'Cockroach Road',
+    description: 'Detecta 2 ou mais barras azuis seguidas na Cockroach Road (Gap 3), projetando quebra imediata de sequência.',
+    needsRoads: true,
+    evaluator: (subHist, _br, _be, _sm, cockroach) => {
+      if (cockroach.length < 2) return null;
+      const lastTwo = cockroach.slice(-2);
+      if (lastTwo.every(s => s === 'BLUE')) {
+        for (let k = subHist.length - 1; k >= 0; k--) {
+          const r = parseBaccaratResult(subHist[k]?.result);
+          if (r === 'B') return 'PLAYER';
+          if (r === 'P') return 'BANKER';
+        }
+      }
+      return null;
+    }
+  },
+  // 10. CONFLUÊNCIAS MULTI-ESTRADAS AVANÇADAS (TRÍPLICE AZUL + MAIORIA 2-DE-3)
+  {
+    id: 'confluence_triple_blue',
+    nameTemplate: 'Confluência Máxima: Tríplice Azul (Olho Grande + Pequeno + Cockroach)',
+    roadSource: 'confluence',
+    roadSourceLabel: 'Confluência Máxima',
+    description: 'As três estradas derivadas confirmam Azul simultaneamente, indicando quebra forte de padrão e inversão.',
+    needsRoads: true,
+    evaluator: (subHist, _br, bigEye, smallRoad, cockroach) => {
+      if (bigEye.length < 1 || smallRoad.length < 1 || cockroach.length < 1) return null;
+      if (
+        bigEye[bigEye.length - 1] === 'BLUE' &&
+        smallRoad[smallRoad.length - 1] === 'BLUE' &&
+        cockroach[cockroach.length - 1] === 'BLUE'
+      ) {
+        for (let k = subHist.length - 1; k >= 0; k--) {
+          const r = parseBaccaratResult(subHist[k]?.result);
+          if (r === 'B') return 'PLAYER';
+          if (r === 'P') return 'BANKER';
+        }
+      }
+      return null;
+    }
+  },
+  {
+    id: 'confluence_majority_red',
+    nameTemplate: 'Confluência 2-de-3: Maioria Vermelha nas Estradas Derivadas',
+    roadSource: 'confluence',
+    roadSourceLabel: 'Confluência 2-de-3',
+    description: 'Quando ao menos 2 das 3 estradas derivadas (Olho Grande, Pequeno, Cockroach) confirmam Vermelho, acompanha a tendência ativa.',
+    needsRoads: true,
+    evaluator: (subHist, _br, bigEye, smallRoad, cockroach) => {
+      if (bigEye.length < 1 || smallRoad.length < 1 || cockroach.length < 1) return null;
+      const reds =
+        (bigEye[bigEye.length - 1] === 'RED' ? 1 : 0) +
+        (smallRoad[smallRoad.length - 1] === 'RED' ? 1 : 0) +
+        (cockroach[cockroach.length - 1] === 'RED' ? 1 : 0);
+      if (reds >= 2) {
+        for (let k = subHist.length - 1; k >= 0; k--) {
+          const r = parseBaccaratResult(subHist[k]?.result);
+          if (r === 'B') return 'BANKER';
+          if (r === 'P') return 'PLAYER';
+        }
+      }
+      return null;
+    }
+  },
+  {
+    id: 'confluence_majority_blue',
+    nameTemplate: 'Confluência 2-de-3: Maioria Azul nas Estradas Derivadas',
+    roadSource: 'confluence',
+    roadSourceLabel: 'Confluência 2-de-3',
+    description: 'Quando ao menos 2 das 3 estradas derivadas confirmam Azul, indica regime de quebra/alternância e projeta inversão.',
+    needsRoads: true,
+    evaluator: (subHist, _br, bigEye, smallRoad, cockroach) => {
+      if (bigEye.length < 1 || smallRoad.length < 1 || cockroach.length < 1) return null;
+      const blues =
+        (bigEye[bigEye.length - 1] === 'BLUE' ? 1 : 0) +
+        (smallRoad[smallRoad.length - 1] === 'BLUE' ? 1 : 0) +
+        (cockroach[cockroach.length - 1] === 'BLUE' ? 1 : 0);
+      if (blues >= 2) {
+        for (let k = subHist.length - 1; k >= 0; k--) {
+          const r = parseBaccaratResult(subHist[k]?.result);
+          if (r === 'B') return 'PLAYER';
+          if (r === 'P') return 'BANKER';
+        }
+      }
+      return null;
+    }
+  },
+  // 11. PADRÃO ESPELHO 1-2-1 E RETOMADA PÓS-EMPATE (TIE)
+  {
+    id: 'bigroad_mirror_121',
+    nameTemplate: 'Grande Estrada: Padrão Espelho 1-2-1 (P-B-B-P / B-P-P-B)',
+    roadSource: 'big_road',
+    roadSourceLabel: 'Grande Estrada',
+    description: 'Identifica simetria em espelho 1-2-1 (ex: P-B-B-P) e projeta a continuação/fechamento do espelho no lado dominante.',
+    evaluator: (subHist) => {
+      if (subHist.length < 4) return null;
+      const r = subHist.slice(-4).map(h => parseBaccaratResult(h.result));
+      if (r.some(x => x === 'T')) return null;
+      if (r[0] === 'P' && r[1] === 'B' && r[2] === 'B' && r[3] === 'P') return 'PLAYER';
+      if (r[0] === 'B' && r[1] === 'P' && r[2] === 'P' && r[3] === 'B') return 'BANKER';
+      return null;
+    }
+  },
+  {
+    id: 'bead_post_tie_momentum',
+    nameTemplate: 'Bead Plate: Retomada Pós-Empate (Tie mantém tendência)',
+    roadSource: 'bead_plate',
+    roadSourceLabel: 'Bead Plate',
+    description: 'Após ocorrência de Empate (Tie), projeta a retomada imediata do lado vencedor imediatamente anterior ao empate.',
+    evaluator: (subHist) => {
+      if (subHist.length < 2) return null;
+      const last = parseBaccaratResult(subHist[subHist.length - 1]?.result);
+      const prev = parseBaccaratResult(subHist[subHist.length - 2]?.result);
+      if (last === 'T') {
+        if (prev === 'B') return 'BANKER';
+        if (prev === 'P') return 'PLAYER';
+      }
+      return null;
+    }
   }
 ];
 
@@ -652,8 +823,13 @@ export function mineBaccaratPatterns(
     pushDerivedForCell(row, col, 3, cockroachSignals);
   };
 
+  const parsed: BaccaratOutcome[] = new Array(chrono.length);
+  for (let i = 0; i < chrono.length; i++) {
+    parsed[i] = parseBaccaratResult(chrono[i].result);
+  }
+
   for (let i = 0; i < startIdx; i++) {
-    advanceRoadWithOutcome(parseBaccaratResult(chrono[i].result));
+    advanceRoadWithOutcome(parsed[i]);
   }
 
   const candidateCount = CANDIDATE_PATTERNS.length;
@@ -661,45 +837,194 @@ export function mineBaccaratPatterns(
   const winsArr = new Int32Array(candidateCount);
   const lossesArr = new Int32Array(candidateCount);
   const tiesArr = new Int32Array(candidateCount);
+  const recentWinsArr = new Int32Array(candidateCount);
+  const recentLossesArr = new Int32Array(candidateCount);
+  const recentCutoffIdx = Math.max(startIdx, chrono.length - 40);
   const lastPredArr: Array<'PLAYER' | 'BANKER' | 'TIE'> = new Array(candidateCount).fill('BANKER');
+  const markovBuf = new Uint8Array(60);
+
+  let lastDecisiveWinner: 'P' | 'B' | null = null;
+  for (let i = 0; i < startIdx; i++) {
+    if (parsed[i] === 'P' || parsed[i] === 'B') {
+      lastDecisiveWinner = parsed[i] as 'P' | 'B';
+    }
+  }
+
+  const recordPrediction = (
+    cIdx: number,
+    prediction: 'PLAYER' | 'BANKER' | 'TIE' | null,
+    actualResult: BaccaratOutcome,
+    isRecentRound: boolean
+  ) => {
+    if (!prediction) return;
+    totalOccArr[cIdx]++;
+    lastPredArr[cIdx] = prediction;
+    if (actualResult === 'T') {
+      tiesArr[cIdx]++;
+    } else if (
+      (prediction === 'BANKER' && actualResult === 'B') ||
+      (prediction === 'PLAYER' && actualResult === 'P')
+    ) {
+      winsArr[cIdx]++;
+      if (isRecentRound) recentWinsArr[cIdx]++;
+    } else {
+      lossesArr[cIdx]++;
+      if (isRecentRound) recentLossesArr[cIdx]++;
+    }
+  };
 
   for (let i = startIdx; i < chrono.length; i++) {
-    // Evaluators inspect at most the newest 60 rounds and tail 2 derived signals
-    const subHist = i > 60 ? chrono.slice(i - 60, i) : chrono.slice(0, i);
-    const actualResult = parseBaccaratResult(chrono[i].result);
+    const actualResult = parsed[i];
+    const isRecentRound = i >= recentCutoffIdx;
+    const lastRes = i >= 1 ? parsed[i - 1] : 'P';
+    const prevRes = i >= 2 ? parsed[i - 2] : 'P';
+    const thirdRes = i >= 3 ? parsed[i - 3] : 'P';
+    const fourthRes = i >= 4 ? parsed[i - 4] : 'P';
 
-    for (let cIdx = 0; cIdx < candidateCount; cIdx++) {
-      const candidate = CANDIDATE_PATTERNS[cIdx];
-      const prediction = candidate.evaluator(
-        subHist,
-        bigRoadCells,
-        bigEyeSignals,
-        smallRoadSignals,
-        cockroachSignals
-      );
+    const beLen = bigEyeSignals.length;
+    const srLen = smallRoadSignals.length;
+    const crLen = cockroachSignals.length;
+    const lastBE = beLen >= 1 ? bigEyeSignals[beLen - 1] : null;
+    const prevBE = beLen >= 2 ? bigEyeSignals[beLen - 2] : null;
+    const lastSR = srLen >= 1 ? smallRoadSignals[srLen - 1] : null;
+    const prevSR = srLen >= 2 ? smallRoadSignals[srLen - 2] : null;
+    const lastCR = crLen >= 1 ? cockroachSignals[crLen - 1] : null;
+    const prevCR = crLen >= 2 ? cockroachSignals[crLen - 2] : null;
 
-      if (prediction) {
-        totalOccArr[cIdx]++;
-        lastPredArr[cIdx] = prediction;
+    const followDecisive: 'PLAYER' | 'BANKER' | null =
+      lastDecisiveWinner === 'B' ? 'BANKER' : lastDecisiveWinner === 'P' ? 'PLAYER' : null;
+    const invertDecisive: 'PLAYER' | 'BANKER' | null =
+      lastDecisiveWinner === 'B' ? 'PLAYER' : lastDecisiveWinner === 'P' ? 'BANKER' : null;
 
-        if (actualResult === ('T' as BaccaratOutcome)) {
-          tiesArr[cIdx]++;
-        } else if (
-          (prediction === 'BANKER' && actualResult === 'B') ||
-          (prediction === 'PLAYER' && actualResult === 'P') ||
-          (prediction === 'TIE' && actualResult === ('T' as BaccaratOutcome))
-        ) {
-          winsArr[cIdx]++;
-        } else {
-          lossesArr[cIdx]++;
+    // 0. bigroad_dragon_banker
+    if (i >= 3 && thirdRes === 'B' && prevRes === 'B' && lastRes === 'B') {
+      recordPrediction(0, 'BANKER', actualResult, isRecentRound);
+    }
+    // 1. bigroad_dragon_player
+    if (i >= 3 && thirdRes === 'P' && prevRes === 'P' && lastRes === 'P') {
+      recordPrediction(1, 'PLAYER', actualResult, isRecentRound);
+    }
+    // 2. bigroad_ping_pong & 3. bigroad_double_cut & 20. bigroad_mirror_121
+    if (i >= 4 && fourthRes !== 'T' && thirdRes !== 'T' && prevRes !== 'T' && lastRes !== 'T') {
+      if (fourthRes === 'P' && thirdRes === 'B' && prevRes === 'P' && lastRes === 'B') {
+        recordPrediction(2, 'PLAYER', actualResult, isRecentRound);
+      } else if (fourthRes === 'B' && thirdRes === 'P' && prevRes === 'B' && lastRes === 'P') {
+        recordPrediction(2, 'BANKER', actualResult, isRecentRound);
+      } else if (fourthRes === 'P' && thirdRes === 'P' && prevRes === 'B' && lastRes === 'B') {
+        recordPrediction(3, 'PLAYER', actualResult, isRecentRound);
+      } else if (fourthRes === 'B' && thirdRes === 'B' && prevRes === 'P' && lastRes === 'P') {
+        recordPrediction(3, 'BANKER', actualResult, isRecentRound);
+      } else if (fourthRes === 'P' && thirdRes === 'B' && prevRes === 'B' && lastRes === 'P') {
+        recordPrediction(20, 'PLAYER', actualResult, isRecentRound);
+      } else if (fourthRes === 'B' && thirdRes === 'P' && prevRes === 'P' && lastRes === 'B') {
+        recordPrediction(20, 'BANKER', actualResult, isRecentRound);
+      }
+    }
+    // 4. bigeye_red_dominance
+    if (beLen >= 2 && lastBE === 'RED' && prevBE === 'RED') {
+      recordPrediction(4, lastRes === 'B' ? 'BANKER' : 'PLAYER', actualResult, isRecentRound);
+    }
+    // 5. bigeye_blue_break
+    if (beLen >= 2 && lastBE === 'BLUE' && prevBE === 'BLUE') {
+      recordPrediction(5, lastRes === 'B' ? 'PLAYER' : 'BANKER', actualResult, isRecentRound);
+    }
+    // 6. smallroad_red_symmetry
+    if (srLen >= 2 && lastSR === 'RED' && prevSR === 'RED') {
+      recordPrediction(6, lastRes === 'B' ? 'BANKER' : 'PLAYER', actualResult, isRecentRound);
+    }
+    // 7. cockroach_red_bar
+    if (crLen >= 2 && lastCR === 'RED' && prevCR === 'RED') {
+      recordPrediction(7, lastRes === 'B' ? 'BANKER' : 'PLAYER', actualResult, isRecentRound);
+    }
+    // 8. confluence_triple_red
+    if (lastBE === 'RED' && lastSR === 'RED' && lastCR === 'RED') {
+      recordPrediction(8, lastRes === 'B' ? 'BANKER' : 'PLAYER', actualResult, isRecentRound);
+    }
+    // 9. confluence_double_red_bigroad
+    if (i >= 2 && lastRes === prevRes && lastBE === 'RED') {
+      recordPrediction(9, lastRes === 'B' ? 'BANKER' : 'PLAYER', actualResult, isRecentRound);
+    }
+    // 10. bead_ppb_break
+    if (i >= 3 && thirdRes === 'P' && prevRes === 'P' && lastRes === 'B') {
+      recordPrediction(10, 'BANKER', actualResult, isRecentRound);
+    }
+    // 11. bead_bbp_break
+    if (i >= 3 && thirdRes === 'B' && prevRes === 'B' && lastRes === 'P') {
+      recordPrediction(11, 'PLAYER', actualResult, isRecentRound);
+    }
+    // 12. baccarat_markov_chain_predictor (2nd-order state transition over up to 60 rounds)
+    if (i >= 15) {
+      const winStart = i > 60 ? i - 60 : 0;
+      let wLen = 0;
+      for (let k = winStart; k < i; k++) {
+        const o = parsed[k];
+        if (o === 'P') markovBuf[wLen++] = 0;
+        else if (o === 'B') markovBuf[wLen++] = 1;
+      }
+      if (wLen >= 5) {
+        const targetA = markovBuf[wLen - 2];
+        const targetB = markovBuf[wLen - 1];
+        let pCnt = 0;
+        let bCnt = 0;
+        const limit = wLen - 2;
+        for (let t = 0; t < limit; t++) {
+          if (markovBuf[t] === targetA && markovBuf[t + 1] === targetB) {
+            if (markovBuf[t + 2] === 0) pCnt++;
+            else bCnt++;
+          }
+        }
+        const total = pCnt + bCnt;
+        if (total >= 3) {
+          if (pCnt / total >= 0.65) {
+            recordPrediction(12, 'PLAYER', actualResult, isRecentRound);
+          } else if (bCnt / total >= 0.65) {
+            recordPrediction(12, 'BANKER', actualResult, isRecentRound);
+          }
         }
       }
     }
+    // 13. bigroad_dragon_break_banker
+    if (i >= 4 && fourthRes === 'B' && thirdRes === 'B' && prevRes === 'B' && lastRes === 'B') {
+      recordPrediction(13, 'PLAYER', actualResult, isRecentRound);
+    }
+    // 14. bigroad_dragon_break_player
+    if (i >= 4 && fourthRes === 'P' && thirdRes === 'P' && prevRes === 'P' && lastRes === 'P') {
+      recordPrediction(14, 'BANKER', actualResult, isRecentRound);
+    }
+    // 15. smallroad_blue_break
+    if (srLen >= 2 && lastSR === 'BLUE' && prevSR === 'BLUE' && invertDecisive) {
+      recordPrediction(15, invertDecisive, actualResult, isRecentRound);
+    }
+    // 16. cockroach_blue_bar
+    if (crLen >= 2 && lastCR === 'BLUE' && prevCR === 'BLUE' && invertDecisive) {
+      recordPrediction(16, invertDecisive, actualResult, isRecentRound);
+    }
+    // 17. confluence_triple_blue
+    if (lastBE === 'BLUE' && lastSR === 'BLUE' && lastCR === 'BLUE' && invertDecisive) {
+      recordPrediction(17, invertDecisive, actualResult, isRecentRound);
+    }
+    // 18 & 19. confluence_majority_red / confluence_majority_blue (2-of-3 derived roads)
+    if (lastBE && lastSR && lastCR) {
+      const redCount = (lastBE === 'RED' ? 1 : 0) + (lastSR === 'RED' ? 1 : 0) + (lastCR === 'RED' ? 1 : 0);
+      if (redCount >= 2 && followDecisive) {
+        recordPrediction(18, followDecisive, actualResult, isRecentRound);
+      } else if (redCount <= 1 && invertDecisive) {
+        recordPrediction(19, invertDecisive, actualResult, isRecentRound);
+      }
+    }
+    // 21. bead_post_tie_momentum
+    if (i >= 2 && lastRes === 'T' && (prevRes === 'P' || prevRes === 'B')) {
+      recordPrediction(21, prevRes === 'B' ? 'BANKER' : 'PLAYER', actualResult, isRecentRound);
+    }
 
     advanceRoadWithOutcome(actualResult);
+    if (actualResult === 'P' || actualResult === 'B') {
+      lastDecisiveWinner = actualResult;
+    }
   }
 
   const minedResults: MinedBaccaratPattern[] = [];
+  const rankScoreById = new Map<string, number>();
 
   for (let cIdx = 0; cIdx < candidateCount; cIdx++) {
     const candidate = CANDIDATE_PATTERNS[cIdx];
@@ -707,10 +1032,29 @@ export function mineBaccaratPatterns(
     const wins = winsArr[cIdx];
     const losses = lossesArr[cIdx];
     const ties = tiesArr[cIdx];
+    const recentWins = recentWinsArr[cIdx];
+    const recentLosses = recentLossesArr[cIdx];
+    const recentDecisive = recentWins + recentLosses;
     const lastPredictedEntry = lastPredArr[cIdx];
 
     const decisiveGames = wins + losses;
     const assertiveness = decisiveGames > 0 ? Number(((wins / decisiveGames) * 100).toFixed(1)) : 0;
+    const recentAssertiveness = recentDecisive > 0 ? (recentWins / recentDecisive) * 100 : assertiveness;
+
+    // Empirical Bayes shrinkage (prior = 2W/2L = 50%) prevents tiny 1/1 or 2/2 luck from outranking solid multi-sample patterns
+    const bayesWr = decisiveGames > 0 ? ((wins + 2) / (decisiveGames + 4)) * 100 : 0;
+    const blendedRankScore =
+      recentDecisive >= 3
+        ? bayesWr * 0.6 + ((recentWins + 1.5) / (recentDecisive + 3)) * 100 * 0.4
+        : bayesWr;
+    rankScoreById.set(candidate.id, blendedRankScore);
+
+    // Cold-shoe guard: if pattern failed heavily in the last 40 rounds (<42% over 4+ recent decisive entries), auto-pause it
+    const collapsedRecently = recentDecisive >= 4 && recentAssertiveness < 42;
+    const effectiveConfidence =
+      totalOccurrences > 0
+        ? Math.min(95, Math.max(0, Math.round(recentDecisive >= 3 ? assertiveness * 0.65 + recentAssertiveness * 0.35 : assertiveness)))
+        : 0;
 
     minedResults.push({
       id: candidate.id,
@@ -726,15 +1070,20 @@ export function mineBaccaratPatterns(
       losses,
       ties,
       assertiveness,
-      confidence: totalOccurrences > 0 ? Math.min(95, Math.max(0, Math.round(assertiveness))) : 0,
-      isActive: totalOccurrences === 0 || assertiveness >= minWinRate, // Auto-activate strategies only with assertiveness >= minWinRate%
+      confidence: effectiveConfidence,
+      isActive: totalOccurrences === 0 || (assertiveness >= minWinRate && !collapsedRecently),
       ruleCode: candidate.id,
       triggerCondition: (hist: GameResult[]) => evaluateMinedPatternTrigger(candidate.id, hist)
     });
   }
 
-  // Rank by total occurrences (descending) then assertiveness (descending)
+  // Rank by Empirical Bayes + recent momentum score, then assertiveness, then sample volume
   minedResults.sort((a, b) => {
+    const scoreA = rankScoreById.get(a.id) ?? 0;
+    const scoreB = rankScoreById.get(b.id) ?? 0;
+    if (Math.abs(scoreB - scoreA) > 0.25) {
+      return scoreB - scoreA;
+    }
     if (b.assertiveness !== a.assertiveness) {
       return b.assertiveness - a.assertiveness;
     }
